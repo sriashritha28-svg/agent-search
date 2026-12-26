@@ -48,3 +48,20 @@ test("explicit questions split only when independent, even with misleading share
  assert.equal(splitIndependentQuestions("Who designed the Sydney Opera House and when did he die?"),null);
  assert.equal(splitIndependentQuestions("Node.js readFile documentation"),null);
 });
+
+test("missing technical identifier triggers one focused search, but existing official evidence does not",async t=>{
+ const {chooseMissingIdentifierQuery}=await import("../src/search-plan.js");
+ const query="Node.js readFile AbortSignal cancel ongoing request";
+ const vague=[{url:"https://nodejs.org/api/globals.html",title:"AbortSignal",description:"Cancellation controller"}];
+ const exact={url:"https://nodejs.org/api/fs.html",title:"File system API",description:"readFile supports AbortSignal to cancel a pending file read"};
+ assert.match(chooseMissingIdentifierQuery(query,vague),/"readFile"/);
+ assert.equal(chooseMissingIdentifierQuery(query,[...vague,exact]),null);
+ const calls=[];
+ const app=createApp([],{apiKey:"mock",enableFacetSearch:true,searchFetch:async(_url,init)=>{
+   const q=JSON.parse(init.body).query;calls.push(q);
+   return new Response(JSON.stringify({results:{web:calls.length===1?vague:[exact]}}),{headers:{"content-type":"application/json"}});
+ }});
+ const server=app.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>server.close());
+ const res=await fetch(`http://127.0.0.1:${server.address().port}/find`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query,role:null,freshness:null})});
+ const body=await res.json();assert.equal(calls.length,2);assert.match(calls[1],/"readFile"/);assert.match(body.results[0].url,/\/api\/fs.html/);
+});

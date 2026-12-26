@@ -121,8 +121,54 @@ export function tokenize(value) {
   return String(value ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
 
+function primaryIntent(query){
+  const text=String(query||"");
+  if(/\b(?:majority opinion|court opinion|court.s holding|judicial opinion|opinion that decides|supported or contradicted|full text opinion)\b/i.test(text)||
+     (/\bv\.?\s+[A-Z]/.test(text)&&/\b(?:opinion|claim|holding)\b/i.test(text)))return "court";
+  if(/\b(?:python enhancement proposal|PEP\s+\d+|accepted Python proposal)\b/i.test(text))return "proposal";
+  if(/\b(?:commit|pull request|issue tracker|code change|changelog|implementation patch)\b/i.test(text))return null;
+  if(/\b(?:Node\.js|nodejs|Python|PostgreSQL|SQLite|Django|TypeScript|JavaScript|React|Rust|Go language)\b/i.test(text)&&!/\b(?:news|rumor)\b/i.test(text))return "reference";
+  return null;
+}
+function primarySourceFit(intent,item,parsed,query){
+  if(!intent)return {adjust:0,reason:null};
+  const host=parsed.hostname.toLowerCase(),path=parsed.pathname.toLowerCase();
+  const on=domain=>host===domain||host.endsWith("."+domain);
+  if(intent==="court"){
+    const opinion=(on("loc.gov")&&/\busrep/.test(path))||
+      (on("govinfo.gov")&&/usreport|court|opinion/.test(path))||
+      (on("supremecourt.gov")&&/opinions|\.pdf$/.test(path))||
+      (on("law.cornell.edu")&&/\/supremecourt\/text\//.test(path))||
+      (on("justia.com")&&/\/cases\//.test(path))||
+      (on("courtlistener.com")&&/\/opinion\//.test(path))||
+      (on("casetext.com")&&/\/case\//.test(path));
+    if(opinion)return {adjust:.24,reason:"court opinion text or official court report"};
+    if(/\/(?:wex|case-briefs?|summar(?:y|ies)|blog|news|explainers?)(?:\/|$)/.test(path)||/\b(?:case brief|case summary|case analysis)\b/i.test(item.title||""))return {adjust:-.28,reason:"secondary summary rather than requested court opinion"};
+    return {adjust:-.07,reason:"original opinion not identified by source"};
+  }
+  if(intent==="proposal"){
+    if(on("peps.python.org")||on("python.org")&&/\/pep-?\d+/.test(path))return {adjust:.23,reason:"original proposal source"};
+    return {adjust:-.13,reason:"secondary proposal discussion"};
+  }
+  if(on("github.com")&&/\/(?:commit|pull|issues|discussions)\//.test(path))return {adjust:-.24,reason:"development history rather than published reference"};
+  const product=[
+    [/\b(?:Node\.js|nodejs)\b/i,"nodejs.org"],[/\bPython\b/i,"python.org"],
+    [/\bPostgreSQL\b/i,"postgresql.org"],[/\bSQLite\b/i,"sqlite.org"],
+    [/\bTypeScript\b/i,"typescriptlang.org"],[/\bReact\b/i,"react.dev"],
+    [/\bRust\b/i,"rust-lang.org"]
+  ].find(([re])=>re.test(query));
+  if(product){
+    if(on(product[1]))return {adjust:host.startsWith("beta.")?.13:.21,reason:"published reference from requested project"};
+    if(AUTHORITATIVE_DOC_HOSTS.some(x=>on(x)))return {adjust:-.04,reason:"reference from a different project"};
+  }
+  if(AUTHORITATIVE_DOC_HOSTS.some(x=>on(x)))return {adjust:.18,reason:"published official technical reference"};
+  return {adjust:0,reason:null};
+}
 export function adaptSearchQuery(query, role) {
-  const base = String(query ?? "").trim();
+  let base = String(query ?? "").trim();
+  const primary=primaryIntent(base);
+  const hint=primary==="court"?"full text court opinion":primary==="proposal"?"original Python enhancement proposal":primary==="reference"?"official API reference":"";
+  if(hint&&base.length+hint.length<340&&!base.toLowerCase().includes(hint.toLowerCase()))base+=" "+hint;
   if (!role || typeof role !== "string" || role.trim() === "") return base;
   if (base.length > MAX_ADAPT_QUERY_CHARS) return base;
 
@@ -267,7 +313,8 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
   freshness=temporal.freshness;
   now=temporal.reference;
   const terms = [...new Set(tokenize(query))];
-  const officialDoc = terms.some((term) => OFFICIAL_QUERY_TERMS.has(term));
+  const primary=primaryIntent(query);
+  const officialDoc = terms.some((term) => OFFICIAL_QUERY_TERMS.has(term))||primary==="reference"||primary==="proposal";
   const roleTerms = role ? collectRoleTerms(role) : [];
   const vendor=(role||officialDoc)?vendorFor(query):null;
   const usable = items.filter((item) => httpUrl(item?.url));
@@ -307,13 +354,15 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
     const release=releaseFit(query,item,parsed);
     const afterCutoff=temporal.cutoff&&date&&Date.parse(date)>temporal.cutoff.getTime()+DAY_MS;
     const vendorBonus=vendorStatus==="official"?.25:vendorStatus==="regional"?.05:vendorStatus==="third-party"?-.09:0;
-    const trust=round(baseTrust+(firstParty?.10:0)+vendorBonus+release.adjust-(afterCutoff?.10:0));
+    const primaryFit=primarySourceFit(primary,item,parsed,query);
+    const trust=round(baseTrust+(firstParty?.10:0)+vendorBonus+release.adjust+primaryFit.adjust-(afterCutoff?.10:0));
     const reasons = [relevance.reason, fresh.reason, credibility.reason];
     if (roleFit.reason) reasons.push(roleFit.reason);
     if(firstParty)reasons.push("host matches a named product or organization");
     if(vendorStatus==="official")reasons.push("canonical vendor documentation");
     if(vendorStatus==="regional")reasons.push("regional vendor documentation");
     if(vendorStatus==="third-party")reasons.push("third-party source");
+    if(primaryFit.reason)reasons.unshift(primaryFit.reason);
     if(release.reason)reasons.push(release.reason);
     if(afterCutoff)reasons.push("source metadata date is after requested cutoff");
 

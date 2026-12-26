@@ -74,3 +74,37 @@ export function mergeFacetResults(primary, secondary, facet, params) {
   // the strongest original-query results and their relative trust ordering.
   return [...primary.slice(0,10-extra.length),...extra].sort((a,b)=>b.trust-a.trust).slice(0,10);
 }
+
+// When a specific identifier is absent from the retrieved official sources,
+// broad keyword ranking cannot recover it. Refocus one search on that symbol
+// and its named platform; keep the original result pool as a fallback.
+const TECH_PLATFORMS=[
+  [/\b(?:Node\.js|nodejs)\b/i,"nodejs.org"],
+  [/\bPython\b/i,"python.org"],
+  [/\bPostgreSQL\b/i,"postgresql.org"],
+  [/\bSQLite\b/i,"sqlite.org"],
+  [/\bDjango\b/i,"djangoproject.com"],
+  [/\bTypeScript\b/i,"typescriptlang.org"],
+  [/\bReact\b/i,"react.dev"],
+  [/\bRust\b/i,"rust-lang.org"],
+  [/\bRFC\s+\d+\b/i,"rfc-editor.org"],
+];
+export function chooseMissingIdentifierQuery(query,hits){
+  const text=String(query||"");
+  if(text.length>350||/\b(?:commit|pull request|issue tracker|changelog)\b/i.test(text))return null;
+  const platform=TECH_PLATFORMS.find(([pattern])=>pattern.test(text));
+  if(!platform)return null;
+  const symbols=[...new Set(text.match(/\b(?:[A-Za-z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+|[a-z][a-z0-9]+(?:_[a-z0-9]+)+)\b/g)||[])];
+  if(!symbols.length)return null;
+  const symbol=symbols[0], needle=symbol.toLowerCase();
+  const official=(hits||[]).some(item=>{
+    try{
+      const host=new URL(item.url).hostname.toLowerCase();
+      if(host!==platform[1]&&!host.endsWith("."+platform[1]))return false;
+      const evidence=[item.title,item.url,item.description,...(Array.isArray(item.snippets)?item.snippets:[])].join(" ").toLowerCase();
+      return evidence.includes(needle);
+    }catch{return false;}
+  });
+  if(official)return null;
+  return `${text.match(platform[0])[0]} "${symbol}" official API reference documentation`;
+}

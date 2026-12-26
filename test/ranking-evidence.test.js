@@ -80,3 +80,20 @@ test("branded role query expansion keeps exact entities and distinct evidence in
  }
  assert.match(finance,/pricing billing/);assert.match(eng,/limits quotas/);assert.match(sec,/security isolation/);
 });
+
+test("primary court text outranks a more strongly worded case summary",()=>{
+ const q="New York Times v. Sullivan majority opinion requirement of actual malice for public officials";
+ const hits=[
+  {url:"https://www.law.cornell.edu/wex/example",title:"New York Times v. Sullivan actual malice public officials case summary",description:"Majority opinion requirement proof of actual malice public officials."},
+  {url:"https://www.law.cornell.edu/supremecourt/text/example",title:"New York Times v. Sullivan",description:"Full text opinion of the court"}
+ ];
+ assert.match(rankWebResults(hits,{query:q})[0].url,/supremecourt\/text/);
+});
+test("ordinary programming questions prefer published reference over PRs",()=>{
+ const q="Node.js readFile AbortSignal cancel ongoing request";
+ const items=[
+  {url:"https://github.com/nodejs/node/pull/100",title:"Node.js readFile AbortSignal cancel ongoing request",description:"Changes to source"},
+  {url:"https://nodejs.org/api/fs.html",title:"File system API",description:"readFile options documentation and AbortSignal"}
+ ];
+ assert.match(rankWebResults(items,{query:q})[0].url,/nodejs.org/);
+});
