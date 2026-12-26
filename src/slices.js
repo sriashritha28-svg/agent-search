@@ -9,14 +9,14 @@ const WARNING_CODES = new Set(["login_required", "not_found", "outdated", "injec
 
 export function inspectPage(page, query, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
+  const phrase = searchable(query);
   const scored = page.sections.map((section, index) => {
-    const tokens = new Set(tokenize(`${section.heading} ${section.text}`));
-    const hits = terms.filter((term) => tokens.has(term)).length;
-    const relevance = terms.length === 0 ? 0 : hits / terms.length;
+    const { relevance, matches } = scoreSection(section, terms, phrase);
     const sliceId = normalizeSliceId(section.slice_id, index);
     return {
       index,
       relevance,
+      matches,
       entry: {
         slice_id: sliceId,
         kind: normalizeKind(section.kind),
@@ -30,7 +30,7 @@ export function inspectPage(page, query, now = new Date()) {
   const outline = scored.slice(0, MAX_OUTLINE_ENTRIES).map((item) => item.entry);
 
   const warnings = collectPageWarnings(page, now);
-  const matchingCount = scored.filter((item) => item.relevance > 0).length;
+  const matchingCount = scored.filter((item) => item.matches).length;
   if (matchingCount === 0) {
     warnings.push(makeWarning("not_found", "No section contains the query terms."));
   } else if (matchingCount === 1 && scored.length > 1) {
@@ -43,6 +43,41 @@ export function inspectPage(page, query, now = new Date()) {
   }
 
   return { outline, warnings };
+}
+
+// Heading matches identify focused sections more reliably than word hits
+// inherited from a long parent section or navigation list.
+function scoreSection(section, terms, phrase) {
+  if (!terms.length) return { relevance: 0, matches: false };
+  const heading = searchable(section.heading);
+  const body = searchable(section.text);
+  const headingTerms = new Set(tokenize(section.heading || ""));
+  const bodyTerms = new Set(tokenize(section.text || ""));
+  const headingHits = terms.filter((term) => headingTerms.has(term)).length;
+  const bodyHits = terms.filter((term) => bodyTerms.has(term)).length;
+  const hits = terms.filter((term) => headingTerms.has(term) || bodyTerms.has(term)).length;
+  if (!hits) return { relevance: -1, matches: false };
+  const phraseIn = (value) => phrase && (" " + value + " ").includes(" " + phrase + " ");
+  const size = estimateTokens(section.text);
+  const coverage = hits / terms.length;
+  let relevance = 4 * coverage + 3 * headingHits / terms.length + bodyHits / terms.length;
+  if (phraseIn(heading)) relevance += 2;
+  if (phraseIn(body)) relevance += 1;
+  if (heading === phrase) relevance += 1;
+  if (size) relevance += 0.5 / (1 + size / 150);
+  else relevance -= 4;
+  if (/^(table of contents|contents|navigation|index|menu)( |$)/i.test(heading)) relevance -= 5;
+  if (section.kind === "table" && bodyHits > 0 && /\b(table|rate|rates|price|prices|percent|percentage|data|statistics|comparison|amount|cost|fee|fees|year)\b/i.test(phrase)) {
+    relevance += 0.65;
+  }
+  // Prefer the original section on equal evidence; a later part can still win
+  // when it contains the requested terms that the first part lacks.
+  if (/-part-\d+$/.test(section.slice_id || "")) relevance -= 0.5;
+  return { relevance: Math.max(0.01, relevance), matches: true };
+}
+
+function searchable(value) {
+  return String(value ?? "").toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 export function openSlice(page, sliceId, now = new Date()) {

@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import test from "node:test";
 import { createApp } from "../src/app.js";
 
@@ -87,7 +87,7 @@ test("find ranks mocked You.com results without calling the network", async (t) 
     assert.equal(call.url, "https://ydc-index.io/v1/search");
     assert.equal(call.method, "POST");
     assert.equal(call.apiKey, TEST_KEY);
-    assert.equal(call.body.query, "quantum lattice");
+    assert.equal(call.body.query, call === calls[0] ? "quantum lattice backend api" : "quantum lattice");
     assert.equal(call.body.count, 10);
   }
 });
@@ -197,3 +197,4 @@ async function post(base, path, body) {
   });
   return { status: response.status, json: await response.json() };
 }
+

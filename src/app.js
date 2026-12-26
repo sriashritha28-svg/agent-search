@@ -2,8 +2,9 @@ import express from "express";
 import { loadCorpus } from "./corpus.js";
 import { fetchHtml } from "./fetch-html.js";
 import { ERROR_CODES, PageError } from "./page-error.js";
-import { mergeResults, parseFreshness, rankPages, rankWebResults } from "./rank.js";
+import { adaptSearchQuery, mergeResults, parseFreshness, rankPages, rankWebResults } from "./rank.js";
 import { inspectPage, makeWarning, openSlice } from "./slices.js";
+import { parseSource, searchSource } from "./source-search.js";
 import { parseWebPage } from "./web-page.js";
 import { searchWeb } from "./you-search.js";
 
@@ -35,12 +36,35 @@ export function createApp(pages = loadCorpus(), options = {}) {
     const freshnessResult = parseFreshness(req.body.freshness);
     if (!freshnessResult.ok) return sendError(res, 400, "unsupported", freshnessResult.message);
 
+    const sourceResult = parseSource(req.body.source);
+    if (!sourceResult.ok) {
+      return sendError(res, 400, sourceResult.code, sourceResult.message);
+    }
+
     if (
       req.body.contract !== undefined &&
       req.body.contract !== null &&
       req.body.contract !== CONTRACT_VERSION
     ) {
       return sendError(res, 400, "unsupported", `contract must be ${CONTRACT_VERSION}`);
+    }
+
+    if (sourceResult.value) {
+      try {
+        const hits = await searchSource(query, sourceResult.value, {
+          searchFetch: options.searchFetch,
+          timeoutMs: options.fetchTimeoutMs,
+          maxBytes: options.maxBytes,
+        });
+        const ranked = rankWebResults(hits, {
+          query,
+          role: roleResult.value,
+          freshness: freshnessResult.value,
+        });
+        return res.json(fitFindResponse(ranked, FIND_INSPECT_MAX_BYTES));
+      } catch (error) {
+        return sendPageError(res, error);
+      }
     }
 
     const local = rankPages(pages, {
@@ -52,13 +76,15 @@ export function createApp(pages = loadCorpus(), options = {}) {
     if (!apiKey) return res.json(fitFindResponse(local, FIND_INSPECT_MAX_BYTES));
 
     try {
-      const hits = await searchWeb(query, {
+      const publicQuery = adaptSearchQuery(query, roleResult.value);
+      const hits = await searchWeb(publicQuery, {
         apiKey,
         searchFetch: options.searchFetch,
         timeoutMs: options.fetchTimeoutMs,
       });
       const web = rankWebResults(hits, {
         query,
+        role: roleResult.value,
         freshness: freshnessResult.value,
       });
       res.json(fitFindResponse(mergeResults(local, web), FIND_INSPECT_MAX_BYTES));

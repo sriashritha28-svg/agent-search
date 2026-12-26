@@ -63,28 +63,23 @@ export function parseWebPage(url, html) {
           parts.push(text);
           extras.push({ kind: "code", text });
         } else if (name === "table") {
-          const text = tableText($, element);
-          if (!text) continue;
-          parts.push(text);
-          extras.push({ kind: "table", text });
+          const chunks = tableChunks($, element);
+          if (!chunks.length) continue;
+          if (chunks.length === 1) parts.push(chunks[0]);
+          extras.push({ kind: "table", chunks });
         } else {
-          const text = clean($(element).text(), MAX_SLICE_CHARS);
+          const text = clean($(element).text(), Infinity);
           if (text) parts.push(text);
         }
       }
-      sections.push({
-        slice_id: sliceId,
-        heading: headingText,
-        kind: "section",
-        text: parts.join("\n\n").slice(0, MAX_SLICE_CHARS),
-      });
+      // Keep the original base ID, and give later evidence its own stable ID.
+      // Large tables live in their own slices instead of being repeated in prose.
+      const sectionChunks = chunkParts(parts);
+      pushChunks(sections, used, sliceId, headingText, "section", sectionChunks.length ? sectionChunks : [""]);
       for (const extra of extras) {
-        sections.push({
-          slice_id: uniqueId(`${sliceId}-${extra.kind}`, used),
-          heading: headingText,
-          kind: extra.kind,
-          text: extra.text.slice(0, MAX_SLICE_CHARS),
-        });
+        const id = uniqueId(`${sliceId}-${extra.kind}`, used);
+        const chunks = extra.chunks || chunkCode(extra.text);
+        pushChunks(sections, used, id, headingText, extra.kind, chunks);
       }
     }
   }
@@ -103,28 +98,75 @@ export function parseWebPage(url, html) {
 
 function pushLooseBlocks(sections, used, blocks, $, label) {
   const blockSet = new Set(blocks);
+  const prose = [];
   for (const element of blocks) {
     if (nestedInside(blockSet, element)) continue;
     if (element.name === "pre") {
       const text = codeText($, element);
       if (!text) continue;
-      sections.push({
-        slice_id: uniqueId(`${label}-code`, used),
-        heading: "Code",
-        kind: "code",
-        text: text.slice(0, MAX_SLICE_CHARS),
-      });
+      pushChunks(sections, used, uniqueId(`${label}-code`, used), "Code", "code", chunkCode(text));
     } else if (element.name === "table") {
-      const text = tableText($, element);
-      if (!text) continue;
-      sections.push({
-        slice_id: uniqueId(`${label}-table`, used),
-        heading: "Table",
-        kind: "table",
-        text: text.slice(0, MAX_SLICE_CHARS),
-      });
+      const chunks = tableChunks($, element);
+      if (!chunks.length) continue;
+      pushChunks(sections, used, uniqueId(`${label}-table`, used), "Table", "table", chunks);
+    } else {
+      const text = clean($(element).text(), Infinity);
+      if (text) prose.push(text);
     }
   }
+  if (prose.length) pushChunks(sections, used, uniqueId(label, used), "Page", "section", chunkParts(prose));
+}
+
+function pushChunks(sections, used, base, heading, kind, chunks) {
+  chunks.forEach((text, index) => {
+    sections.push({
+      slice_id: index === 0 ? base : uniqueId(`${base}-part-${index + 1}`, used),
+      heading,
+      kind,
+      text,
+    });
+  });
+}
+
+function chunkParts(parts) {
+  const chunks = [];
+  let current = "";
+  for (const part of parts) {
+    let remaining = part;
+    while (remaining.length > MAX_SLICE_CHARS) {
+      if (current) { chunks.push(current); current = ""; }
+      // Prefer natural boundaries and never silently lose the end of a section.
+      const prefix = remaining.slice(0, MAX_SLICE_CHARS + 1);
+      const newline = prefix.lastIndexOf("\n", MAX_SLICE_CHARS);
+      const space = prefix.lastIndexOf(" ", MAX_SLICE_CHARS);
+      const cut = newline > MAX_SLICE_CHARS / 2 ? newline : space > MAX_SLICE_CHARS / 2 ? space : MAX_SLICE_CHARS;
+      chunks.push(remaining.slice(0, cut).trimEnd());
+      remaining = remaining.slice(cut).trimStart();
+    }
+    if (!remaining) continue;
+    if (current && current.length + 2 + remaining.length > MAX_SLICE_CHARS) {
+      chunks.push(current);
+      current = "";
+    }
+    current += (current ? "\n\n" : "") + remaining;
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function chunkCode(text) {
+  if (!text) return [];
+  const chunks = [];
+  let current = "";
+  for (const line of text.split("\n")) {
+    if (current && current.length + line.length + 1 > MAX_SLICE_CHARS) {
+      chunks.push(current);
+      current = "";
+    }
+    current += (current ? "\n" : "") + line;
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 function readDate($) {
@@ -163,23 +205,35 @@ function nestedInside(rangeSet, element) {
 function codeText($, pre) {
   const code = $(pre).find("code").first();
   const raw = code.length ? code.text() : $(pre).text();
-  return raw.replace(/\r\n/g, "\n").trim().slice(0, MAX_SLICE_CHARS);
+  return raw.replace(/\r\n/g, "\n").trim();
 }
 
-function tableText($, table) {
-  const rows = $(table)
-    .find("tr")
-    .toArray()
-    .map((row) =>
-      $(row)
-        .find("th,td")
-        .toArray()
-        .map((cell) => clean($(cell).text(), 200))
-        .filter(Boolean)
-        .join(" | "),
-    )
-    .filter(Boolean);
-  return rows.join("\n").slice(0, MAX_SLICE_CHARS);
+function tableChunks($, table) {
+  const rows = $(table).find("tr").toArray().filter((row) => $(row).closest("table")[0] === table);
+  const lines = rows.map((row) => ({
+    header: $(row).parents("thead").length > 0 || ($(row).children("th").length > 0 && $(row).children("td").length === 0),
+    text: $(row).children("th,td").toArray().map((cell) => clean($(cell).text(), Infinity)).join(" | "),
+  })).filter((row) => row.text.trim());
+  if (!lines.length) return [];
+  const headers = [];
+  while (lines.length && lines[0].header) headers.push(lines.shift().text);
+  const caption = clean($(table).children("caption").first().text(), MAX_HEADING);
+  const prefix = [caption, ...headers].filter(Boolean).join("\n");
+  let current = prefix;
+  let rowCount = 0;
+  const chunks = [];
+  for (const row of lines) {
+    if (rowCount && current.length + row.text.length + 1 > MAX_SLICE_CHARS) {
+      chunks.push(current);
+      current = prefix;
+      rowCount = 0;
+    }
+    // Preserve complete cells and rows, even if a single row exceeds the target.
+    current += (current ? "\n" : "") + row.text;
+    rowCount += 1;
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 function clean(value, max) {

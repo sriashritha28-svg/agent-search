@@ -1,6 +1,8 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_RESULTS = 10;
+const MAX_RANKED_WEB_ITEMS = 100;
 const MAX_WHY_CHARS = 300;
+const MAX_ADAPT_QUERY_CHARS = 240;
 const OFFICIAL_QUERY_TERMS = new Set([
   "official",
   "doc",
@@ -16,6 +18,37 @@ const OFFICIAL_QUERY_TERMS = new Set([
   "api",
   "mdn",
 ]);
+const ROLE_HINTS = {
+  security: [
+    "security",
+    "compliance",
+    "vulnerability",
+    "vulnerabilities",
+    "auth",
+    "authentication",
+    "encryption",
+    "threat",
+    "audit",
+    "cve",
+  ],
+  backend: ["backend", "api", "server", "database", "service", "endpoint", "architecture", "scalability"],
+  frontend: ["frontend", "ui", "browser", "css", "html", "component", "accessibility", "dom", "rendering"],
+  devops: ["devops", "deployment", "ci", "cd", "infrastructure", "container", "kubernetes", "monitoring", "pipeline"],
+  sre: ["sre", "reliability", "incident", "latency", "slo", "sla", "monitoring", "outage", "availability"],
+  platform: ["platform", "infrastructure", "deployment", "tooling", "kubernetes", "developer", "observability"],
+  data: ["data", "pipeline", "etl", "analytics", "warehouse", "sql", "schema", "dataset"],
+  analytics: ["analytics", "metrics", "data", "dashboard", "reporting", "sql"],
+  ml: ["machine", "learning", "model", "training", "inference", "dataset", "evaluation"],
+  mobile: ["mobile", "ios", "android", "app", "native", "swift", "kotlin"],
+  qa: ["qa", "testing", "test", "automation", "regression", "verification", "bug"],
+  testing: ["testing", "test", "qa", "assertion", "coverage", "verification"],
+  legal: ["legal", "policy", "compliance", "regulation", "terms", "license", "privacy"],
+  compliance: ["compliance", "audit", "policy", "regulation", "standard", "privacy"],
+  finance: ["finance", "pricing", "cost", "billing", "budget", "invoice", "revenue"],
+  billing: ["billing", "pricing", "invoice", "cost", "subscription", "payment"],
+  product: ["product", "roadmap", "feature", "requirements", "customer", "metrics"],
+  research: ["research", "paper", "benchmark", "methodology", "study", "findings"],
+};
 const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil"];
 const AUTHORITATIVE_DOC_HOSTS = [
   "developer.mozilla.org",
@@ -38,6 +71,38 @@ const KNOWN_REFERENCE_HOSTS = ["wikipedia.org", "github.com"];
 
 export function tokenize(value) {
   return String(value ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+}
+
+export function adaptSearchQuery(query, role) {
+  const base = String(query ?? "").trim();
+  if (!role || typeof role !== "string" || role.trim() === "") return base;
+  if (base.length > MAX_ADAPT_QUERY_CHARS) return base;
+
+  const roleTokens = tokenize(role);
+  if (roleTokens.length === 0) return base;
+  const queryTokens = new Set(tokenize(base));
+  const hints = collectRoleTerms(role);
+  const additions = [];
+  for (const term of hints) {
+    if (queryTokens.has(term)) continue;
+    additions.push(term);
+    if (additions.length >= 2) break;
+  }
+  if (additions.length === 0) return base;
+  return `${base} ${additions.join(" ")}`;
+}
+
+function collectRoleTerms(role) {
+  const tokens = tokenize(role);
+  const terms = new Set();
+  for (const token of tokens) {
+    terms.add(token);
+    const facets = ROLE_HINTS[token];
+    if (facets) {
+      for (const facet of facets) terms.add(facet);
+    }
+  }
+  return [...terms];
 }
 
 export function parseFreshness(value) {
@@ -106,11 +171,12 @@ export function rankPages(pages, { query, role = null, freshness = null }, now =
   return ranked.slice(0, MAX_RESULTS);
 }
 
-export function rankWebResults(items, { query, freshness = null }, now = new Date()) {
+export function rankWebResults(items, { query, role = null, freshness = null }, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
   const officialDoc = terms.some((term) => OFFICIAL_QUERY_TERMS.has(term));
+  const roleTerms = role ? collectRoleTerms(role) : [];
   const usable = items.filter((item) => httpUrl(item?.url));
-  const total = Math.min(usable.length, MAX_RESULTS);
+  const total = Math.min(usable.length, MAX_RANKED_WEB_ITEMS);
   const ranked = [];
 
   for (let index = 0; index < total; index += 1) {
@@ -123,23 +189,50 @@ export function rankWebResults(items, { query, freshness = null }, now = new Dat
       officialDoc,
       authoritative: credibility.authoritative,
     });
-    const trust = officialDoc
-      ? round(relevance.score * 0.35 + credibility.score * 0.55 + fresh.score * 0.1)
-      : freshness
-        ? round(relevance.score * 0.4 + credibility.score * 0.25 + fresh.score * 0.35)
-        : round(relevance.score * 0.55 + credibility.score * 0.3 + fresh.score * 0.15);
+    const roleFit = roleScore(item, parsed, role, roleTerms);
+    const trust = role
+      ? officialDoc
+        ? round(relevance.score * 0.28 + credibility.score * 0.46 + fresh.score * 0.08 + roleFit.score * 0.18)
+        : freshness
+          ? round(relevance.score * 0.32 + credibility.score * 0.2 + fresh.score * 0.28 + roleFit.score * 0.2)
+          : round(relevance.score * 0.42 + credibility.score * 0.23 + fresh.score * 0.13 + roleFit.score * 0.22)
+      : officialDoc
+        ? round(relevance.score * 0.35 + credibility.score * 0.55 + fresh.score * 0.1)
+        : freshness
+          ? round(relevance.score * 0.4 + credibility.score * 0.25 + fresh.score * 0.35)
+          : round(relevance.score * 0.55 + credibility.score * 0.3 + fresh.score * 0.15);
+
+    const reasons = [relevance.reason, fresh.reason, credibility.reason];
+    if (roleFit.reason) reasons.push(roleFit.reason);
 
     ranked.push({
       url: parsed.href,
       title: cleanTitle(item.title, parsed.href),
       date,
       trust,
-      why: capText([relevance.reason, fresh.reason, credibility.reason].join("; "), MAX_WHY_CHARS),
+      why: capText(reasons.join("; "), MAX_WHY_CHARS),
     });
   }
 
   ranked.sort(compareRanked);
   return ranked.slice(0, MAX_RESULTS);
+}
+
+function roleScore(item, parsed, role, roleTerms) {
+  if (!role || roleTerms.length === 0) return { score: 0.5, reason: null };
+  const text = [
+    item.title,
+    item.description,
+    ...(Array.isArray(item.snippets) ? item.snippets : []),
+    parsed.pathname.replace(/[/_-]+/g, " "),
+  ]
+    .filter((part) => typeof part === "string")
+    .join(" ");
+  const tokens = new Set(tokenize(text));
+  const hits = roleTerms.filter((term) => tokens.has(term));
+  if (hits.length === 0) return { score: 0.2, reason: `no direct ${role} terms` };
+  const score = Math.min(1, 0.5 + hits.length * 0.2);
+  return { score, reason: `role ${role} matched ${hits.length} terms` };
 }
 
 export function mergeResults(local, web) {

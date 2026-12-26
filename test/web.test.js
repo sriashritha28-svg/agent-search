@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import { createApp } from "../src/app.js";
@@ -153,7 +153,7 @@ test("inspect and open a large documentation page fixture", async (t) => {
   assert.ok(Buffer.byteLength(JSON.stringify(inspected.json), "utf8") <= 64 * 1024);
   assert.ok(
     inspected.json.warnings.some(
-      (warning) => warning.code === "partial" && /limited to 200 of 241 slices/i.test(warning.detail),
+      (warning) => warning.code === "partial" && /limited to 200 of [0-9]+ slices/i.test(warning.detail),
     ),
   );
 
@@ -288,3 +288,4 @@ async function post(base, path, body) {
   });
   return { status: response.status, json: await response.json() };
 }
+
