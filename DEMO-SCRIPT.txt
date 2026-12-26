@@ -1,0 +1,29 @@
+2–3 MINUTE DEMO GUIDE
+
+Before recording: open the project in PowerShell (agent-search), run npm test once, and set the You.com key privately if you want to show live search. Do not record the key or any private benchmark result URL. If live network is slow, the built-in demo works without a key.
+
+0:00–0:25 — INTRO
+“Hi, I'm Sri Ashritha from team cyberslay. We built Agent Search for Hack the Flame 2.0. Normal search tools often give AI agents entire pages, when they only need one specific piece of evidence. Our goal is to make that retrieval more precise and efficient.”
+
+0:25–0:50 — ARCHITECTURE
+Show the GitHub repository and README.
+“Our engine has three endpoints: find, inspect and open. Find ranks sources by relevance, freshness and trust. Inspect identifies the useful sections without returning the full document. Open retrieves the selected section.”
+
+0:50–1:50 — WORKING DEMO
+Show PowerShell. Run: node scripts/demo.js --live
+If live search is unavailable, run: node scripts/demo.js
+
+“Find gives us ranked links with dates and trust scores. Inspect returns an outline with stable slice IDs. Open gives us the requested content rather than the whole page. The engine also supports text-based PDFs, and for numerical evidence it preserves row labels, values and year headers.”
+
+1:50–2:15 — VALIDATION
+Show npm test output and the public practice leaderboard entry only.
+“We used the official Produck benchmark to test the API contract and improve the search and extraction logic. Local tests cover source ranking, PDF extraction, table evidence, compact outlines and error handling.”
+
+2:15–2:35 — CLOSE
+“Our prototype is a reusable Node.js API that gives agents more targeted evidence while avoiding unnecessary context and repeated downloads. Thank you.”
+
+Submission checklist:
+- Public GitHub repository with README, source, package files and tests.
+- Demo video, no more than 3 minutes.
+- Project description (150–200 words).
+- Official final benchmark run during the finals window.

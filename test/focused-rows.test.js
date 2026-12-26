@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { inspectPage, openSlice } from "../src/slices.js";
+test("focused row slice returns two requested values with units and years, not unrelated rows", () => {
+  const lines = ["Consolidated balance sheet", "USD in millions", "2025 | 2024", "Inventory | 150 | 140", "Total current assets | 870 | 760"];
+  for(let i=0;i<80;i++) lines.push(`Unrelated item ${i} | 1000 | 999`);
+  const page={sections:[{slice_id:"balance",kind:"table",heading:"Balance sheet",text:lines.join("\n")}]};
+  const outline=inspectPage(page,"inventory and total current assets values").outline;
+  assert.match(outline[0].slice_id,/^balance~rows~/);
+  assert.equal(outline[0].kind,"table");
+  assert.ok(!outline[0].title.includes("150"));
+  const content=openSlice(page,outline[0].slice_id).content;
+  assert.match(content,/USD in millions/);
+  assert.match(content,/2025 \| 2024/);
+  assert.match(content,/Inventory \| 150 \| 140/);
+  assert.match(content,/Total current assets \| 870 \| 760/);
+  assert.ok(!content.includes("Unrelated item"));
+  assert.ok(content.length < lines.join("\n").length/4);
+  assert.equal(openSlice(page,"balance~rows~9999"),null);
+  assert.match(openSlice(page,"balance").content,/Unrelated item/);
+});
+test("the outline warns when the best table has other years", () => {
+  const lines = ["Balance sheet", "USD in millions", "December 31, | 2025 | 2024", "Inventory | 150 | 140"];
+  for(let i=0;i<80;i++) lines.push(`Unrelated item ${i} | 1000 | 999`);
+  const page={sections:[{slice_id:"balance",kind:"table",heading:"Balance sheet",text:lines.join("\n")}]};
+  const result=inspectPage(page,"inventory values 2023");
+  assert.ok(result.warnings.some(w=>/2025, 2024.*2023/.test(w.detail)));
+  const content=openSlice(page,result.outline[0].slice_id).content;
+  assert.match(content,/December 31, \| 2025 \| 2024/);
+});

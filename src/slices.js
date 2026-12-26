@@ -1,7 +1,8 @@
 import { calendarDate, tokenize } from "./rank.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_OUTLINE_ENTRIES = 200;
+const MAX_OUTLINE_ENTRIES = 24;
+const MIN_QUERY_OUTLINE = 8;
 const MAX_SLICE_ID_LENGTH = 200;
 const MAX_TITLE_LENGTH = 200;
 const MAX_WARNING_DETAIL_LENGTH = 300;
@@ -10,27 +11,42 @@ const WARNING_CODES = new Set(["login_required", "not_found", "outdated", "injec
 export function inspectPage(page, query, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
   const phrase = searchable(query);
-  const scored = page.sections.map((section, index) => {
+  const scored = page.sections.flatMap((section, index) => {
     const { relevance, matches } = scoreSection(section, terms, phrase);
     const sliceId = normalizeSliceId(section.slice_id, index);
-    return {
-      index,
-      relevance,
-      matches,
+    const base = {
+      index, relevance, matches,
       entry: {
         slice_id: sliceId,
         kind: normalizeKind(section.kind),
-        title: normalizeTitle(section.heading, sliceId),
+        title: outlineTitle(section, sliceId, terms),
         tokens: estimateTokens(section.text),
       },
     };
+    const focus = focusedRows(section, sliceId, terms, phrase);
+    if (!focus) return [base];
+    return [{
+      index, matches: true, relevance: relevance + 0.6,
+      yearColumns: focus.yearColumns,
+      entry: {
+        slice_id: focus.id,
+        kind: "table",
+        title: normalizeTitle(focus.title, focus.id),
+        tokens: estimateTokens(focus.content),
+      },
+    }, base];
   });
 
   scored.sort((a, b) => b.relevance - a.relevance || a.index - b.index);
-  const outline = scored.slice(0, MAX_OUTLINE_ENTRIES).map((item) => item.entry);
+  const matchingCount = scored.filter((item) => item.matches).length;
+  // Query relevance, not document size, determines how much navigation an agent receives.
+  // Keep a small context buffer and retain every slice ID for later opens.
+  const limit = terms.length
+    ? Math.min(MAX_OUTLINE_ENTRIES, Math.max(MIN_QUERY_OUTLINE, matchingCount + 4))
+    : MAX_OUTLINE_ENTRIES;
+  const outline = scored.slice(0, limit).map((item) => item.entry);
 
   const warnings = collectPageWarnings(page, now);
-  const matchingCount = scored.filter((item) => item.matches).length;
   if (matchingCount === 0) {
     warnings.push(makeWarning("not_found", "No section contains the query terms."));
   } else if (matchingCount === 1 && scored.length > 1) {
@@ -38,8 +54,13 @@ export function inspectPage(page, query, now = new Date()) {
       makeWarning("partial", "Query terms appear in a single section; other sections were left as outlines."),
     );
   }
-  if (scored.length > MAX_OUTLINE_ENTRIES) {
-    warnings.push(makeWarning("partial", `Outline limited to ${MAX_OUTLINE_ENTRIES} of ${scored.length} slices.`));
+  const requestedYears = terms.filter((term) => /^(?:19|20)\d{2}$/.test(term));
+  const topYears = scored[0]?.yearColumns || [];
+  if (requestedYears.length && topYears.length >= 2 && requestedYears.some((year) => !topYears.includes(year))) {
+    warnings.push(makeWarning("partial", `Top table lists year columns ${topYears.join(", ")}; requested year(s) ${requestedYears.join(", ")} are not all present. Verify the document period.`));
+  }
+  if (scored.length > limit) {
+    warnings.push(makeWarning("partial", `Outline limited to ${limit} of ${scored.length} slices.`));
   }
 
   return { outline, warnings };
@@ -112,21 +133,126 @@ function numericRowEvidence(section, terms, phrase) {
   return best;
 }
 
+const ROW_NUMBER = /^\(?\s*[+$€£₹−-]?\s*\d[\d,.]*\s*%?\s*\)?(?:\s*\*)?$/;
+const NUMERIC_INTENT = /\b(net|total|amount|value|rate|rates|count|cost|price|assets|liabilities|income|revenue|inventory|inventories|population|change|percentage|percent|million|millions|medals|goals|balance|number|how many|how much|difference|versus)\b/i;
+
+function isValueRow(line) {
+  const cells = line.split("|").map((cell) => cell.trim());
+  return cells.length > 1 && cells.slice(1).some((cell) => ROW_NUMBER.test(cell));
+}
+
+// Build a deterministic row-addressed slice. The original section is still
+// available for an agent that needs wider context.
+function focusedRows(section, id, terms, phrase) {
+  if (section.kind !== "table" || !NUMERIC_INTENT.test(phrase) || String(section.text).length < 400) return null;
+  if (/table of contents|^contents$|^index$/i.test(section.heading)) return null;
+  const queryTerms = terms.filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d{4}$/.test(term));
+  const candidates = [];
+  for (const [index, line] of String(section.text).split("\n").entries()) {
+    if (!isValueRow(line)) continue;
+    const label = line.split("|")[0].trim();
+    if (/^note\s+\d+\b|^year(?:s)? ended|^as of|^january\s+\d|^december\s+\d/i.test(label) || label.length > 120) continue;
+    const labelTerms = [...new Set(tokenize(label))].filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d+$/.test(term));
+    const hits = queryTerms.filter((term) => labelTerms.includes(term));
+    if (!hits.length) continue;
+    if (hits.length < 2 && !(labelTerms.length === 1 && !/^(total|net|amount|value|year)$/.test(labelTerms[0]))) continue;
+    candidates.push({index, label, hits, score: 3 * hits.length + hits.length / Math.max(1,labelTerms.length)});
+  }
+  candidates.sort((a,b) => b.score-a.score || a.index-b.index);
+  if (!candidates.length) return null;
+  const picked = [candidates[0]];
+  const covered = new Set(candidates[0].hits);
+  for (const candidate of candidates.slice(1)) {
+    if (picked.length >= 4) break;
+    if (candidate.hits.some((term) => !covered.has(term) && !/^(total|net|amount|value|rate|number)$/.test(term))) {
+      picked.push(candidate);
+      for (const term of candidate.hits) covered.add(term);
+    }
+  }
+  const indices = picked.map((row) => row.index).sort((a,b) => a-b);
+  const focusId = `${id}~rows~${indices.join("-")}`;
+  if (focusId.length > MAX_SLICE_ID_LENGTH) return null;
+  const content = renderFocusedRows(section, indices);
+  // Do not create a new slice if it would not actually save context.
+  if (!content || content.length > String(section.text).length * 0.75) return null;
+  const yearColumns = [];
+  for (const line of content.split("\n")) {
+    if (!line.includes("|")) continue;
+    const years = line.split("|").map((cell)=>cell.trim()).filter((cell)=>/^(?:19|20)\d{2}$/.test(cell));
+    if (years.length >= 2) {
+      for (const year of years) if (!yearColumns.includes(year)) yearColumns.push(year);
+      break;
+    }
+  }
+  return {id:focusId, title:picked.map((row)=>row.label).join(" + ") + " — " + String(section.heading || "").slice(0,80), content, yearColumns};
+}
+
+function renderFocusedRows(section, indices) {
+  const lines = String(section.text || "").split("\n");
+  if (!indices.length || indices.some((i) => !Number.isInteger(i) || i < 0 || i >= lines.length || !isValueRow(lines[i]))) return null;
+  const first = Math.min(...indices);
+  const context = [];
+  for (let i = 0; i < first; ++i) {
+    const line = lines[i].trim();
+    if (!line || line.length > 220 || line === "…") continue;
+    const header = /\b(in millions|in thousands|in billions|dollars in|dollars|usd|eur|gbp|currency|as of|year[s]? ended|december|january|fiscal|unit[s]?)\b/i.test(line);
+    const yearHeader = /\b(?:19|20)\d{2}\b/.test(line) && (!isValueRow(line) || /^\s*(?:19|20)\d{2}(?:\s*\||\s|$)/.test(line) || /(?:december|year|as of)/i.test(line));
+    if ((i < 5 && !isValueRow(line)) || ((header || yearHeader) && !isValueRow(line)) || yearHeader) context.push(line);
+  }
+  const unique = [...new Set([String(section.heading || "").slice(0,200), ...context.slice(0,3), ...context.slice(-3)])].filter(Boolean);
+  return [...unique, ...indices.map((i) => lines[i])].join("\n");
+}
+
+// The outline names evidence without carrying the evidence itself. In
+// particular, a financial table's row label is a useful navigational title,
+// whereas its values should only appear when /open is called.
+function outlineTitle(section, sliceId, terms) {
+  const base = normalizeTitle(section.heading, sliceId);
+  if (section.kind === "table" && terms.length) {
+    const querySet = new Set(terms.filter((term) => !ROW_STOP.has(term) && !/^\d+$/.test(term)));
+    let best = { label: "", score: 0 };
+    for (const line of String(section.text || "").split("\n")) {
+      if (!line.includes("|")) continue;
+      const label = line.split("|")[0].trim();
+      if (label.length > 120 || /^note\s+\d+/i.test(label)) continue;
+      const tokens = [...new Set(tokenize(label))].filter((term) => !ROW_STOP.has(term) && !/^\d+$/.test(term));
+      const hits = tokens.filter((term) => querySet.has(term)).length;
+      if (!hits) continue;
+      const score = hits + hits / Math.max(1, tokens.length);
+      if (score > best.score) best = { label, score };
+    }
+    if (best.label && !searchable(base).includes(searchable(best.label))) {
+      return normalizeTitle(`${best.label} — ${base.slice(0, 90)}`, sliceId);
+    }
+  }
+  const part = sliceId.match(/-part-(\d+)$/);
+  if (part && Number(part[1]) > 1) return normalizeTitle(`${base.slice(0, 180)} (part ${part[1]})`, sliceId);
+  return base;
+}
+
 function searchable(value) {
   return String(value ?? "").toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 export function openSlice(page, sliceId, now = new Date()) {
-  const section = page.sections.find((item, index) => normalizeSliceId(item.slice_id, index) === sliceId);
-  if (!section) return null;
-  const normalizedId = normalizeSliceId(section.slice_id, 0);
-  return {
-    slice_id: normalizedId,
-    kind: normalizeKind(section.kind),
-    content: typeof section.text === "string" ? section.text : "",
-    date: calendarDate(page.date),
-    warnings: collectPageWarnings(page, now),
-  };
+  const index = page.sections.findIndex((item, index) => normalizeSliceId(item.slice_id, index) === sliceId);
+  if (index >= 0) {
+    const section = page.sections[index];
+    return {
+      slice_id: normalizeSliceId(section.slice_id, index),
+      kind: normalizeKind(section.kind),
+      content: typeof section.text === "string" ? section.text : "",
+      date: calendarDate(page.date),
+      warnings: collectPageWarnings(page, now),
+    };
+  }
+  const match = String(sliceId).match(/^(.*)~rows~(\d+(?:-\d+){0,3})$/);
+  if (!match) return null;
+  const section = page.sections.find((item, index) => normalizeSliceId(item.slice_id, index) === match[1]);
+  if (!section || section.kind !== "table") return null;
+  const content = renderFocusedRows(section, match[2].split("-").map(Number));
+  if (content === null) return null;
+  return { slice_id: sliceId, kind: "table", content, date: calendarDate(page.date), warnings: collectPageWarnings(page, now) };
 }
 
 export function makeWarning(code, detail) {

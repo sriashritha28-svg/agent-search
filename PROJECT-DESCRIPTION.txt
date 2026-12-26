@@ -1,0 +1,5 @@
+Agent Search is a lightweight search engine for AI agents built by team cyberslay for Hack the Flame 2.0. Our goal was to reduce the information overload that occurs when an agent retrieves an entire webpage to answer a specific question.
+
+The engine follows Produck's three-endpoint architecture: find, inspect and open. Find uses You.com for live web search and ranks sources using relevance, role, freshness and heuristic trust signals. Inspect converts HTML and text-based PDFs into stable, query-relevant sections and tables, returning a compact outline rather than the document itself. Open retrieves only the selected evidence. For numerical questions, focused table slices preserve the relevant row labels, values, units and year headers. A short-lived page cache avoids repeated downloads between inspection and opening.
+
+We built the prototype using Node.js, Express, Cheerio and PDF.js. We used the Produck benchmark contract and practice runs to validate the engine, identify failures and improve evidence ranking. The result is a simple API that helps agents retrieve more targeted evidence with less unnecessary context.

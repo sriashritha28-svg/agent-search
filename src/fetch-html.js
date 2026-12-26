@@ -4,7 +4,7 @@ const REDIRECT = new Set([301, 302, 303, 307, 308]);
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
-export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES } = {}) {
+export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES } = {}) {
   const start = parseHttpUrl(rawUrl);
   const signal = AbortSignal.timeout(fetchTimeoutMs);
   let current = start;

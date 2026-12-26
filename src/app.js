@@ -15,7 +15,7 @@ const OPEN_MAX_BYTES = 256 * 1024;
 
 export function createApp(pages = loadCorpus(), options = {}) {
   const byUrl = new Map(pages.map((page) => [page.url, page]));
-  const pdfCache = new Map();
+  const pageCache = new Map();
   const app = express();
   app.use(express.json());
   app.use((error, _req, res, next) => {
@@ -123,7 +123,7 @@ export function createApp(pages = loadCorpus(), options = {}) {
     if (!sliceId) return sendError(res, 400, "unsupported", "slice_id is required");
 
     try {
-      const page = await loadPage(url, req.body.account);
+      const page = await loadPage(url, req.body.account, true);
       const slice = openSlice(page, sliceId);
       if (!slice) return sendError(res, 404, "not_found", "slice_id not found");
       res.json(fitOpenResponse(slice, OPEN_MAX_BYTES));
@@ -134,25 +134,25 @@ export function createApp(pages = loadCorpus(), options = {}) {
 
   return app;
 
-  async function loadPage(url, account) {
+  async function loadPage(url, account, reuse = false) {
     if (url.startsWith("doc:")) {
       const page = byUrl.get(url);
       if (!page) throw new PageError(404, "url not found", "not_found");
       return page;
     }
-    const cached = !account && pdfCache.get(url);
+    const cached = !account && reuse && pageCache.get(url);
     if (cached && cached.expires > Date.now()) return cached.page;
     const fetched = await fetchHtml(url, options);
     const page = fetched.pdf
       ? await parsePdfPage(fetched.finalUrl, fetched.pdf)
       : parseWebPage(fetched.finalUrl, fetched.html);
     page.warnings.push(...fetched.extraWarnings);
-    if (fetched.pdf && !account) {
+    if (!account) {
       // Keep the parsed document briefly so inspect/open share stable slice IDs.
-      // Credentials never form cache keys and authenticated requests bypass it.
-      pdfCache.delete(url);
-      pdfCache.set(url, { page, expires: Date.now() + 120000 });
-      while (pdfCache.size > 6) pdfCache.delete(pdfCache.keys().next().value);
+      // Inspect still refreshes the snapshot. Requests with credentials bypass it.
+      pageCache.delete(url);
+      pageCache.set(url, { page, expires: Date.now() + (fetched.pdf ? 120000 : 60000) });
+      while (pageCache.size > 10) pageCache.delete(pageCache.keys().next().value);
     }
     return page;
   }
