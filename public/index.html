@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Search · Team cyberslay</title>
+<meta name="description" content="An agent-first search engine that retrieves the right piece of evidence, not the whole page.">
+<style>
+:root{color-scheme:dark;--bg:#0b1420;--panel:#111f30;--line:#263b4e;--muted:#9cb0c1;--text:#eef4f8;--accent:#6ce6c5;--accent2:#8babff;--shadow:0 18px 45px #0003}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top right,#193c4c 0,transparent 42%),var(--bg);color:var(--text);font:15px/1.6 system-ui,sans-serif}button,input,select{font:inherit}button{cursor:pointer}a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}.wrap{width:min(1210px,94%);margin:auto;padding:28px 0 42px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.brand{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:740;letter-spacing:-.5px}.logo{width:36px;height:36px;border:1px solid #6ce6c580;border-radius:11px;display:grid;place-items:center;color:var(--accent);background:#1f494b;font:700 20px ui-monospace,monospace}.pill{font-size:12px;letter-spacing:.05em;color:var(--accent);background:#1a383b;border:1px solid #2a5756;border-radius:100px;padding:5px 12px}.top-right{display:flex;align-items:center;gap:17px}
+.hero{padding:55px 0 30px;max-width:830px}.eyebrow{font:600 12px ui-monospace,monospace;letter-spacing:1.5px;color:var(--accent2);text-transform:uppercase}h1{font-size:clamp(38px,7vw,76px);line-height:1.05;letter-spacing:-.055em;margin:12px 0 16px}h1 em{font-style:normal;color:var(--accent)}.hero p{font-size:17px;color:var(--muted);max-width:660px;margin:0}
+.toolbar{background:linear-gradient(120deg,#152538,#142635);border:1px solid var(--line);padding:20px;border-radius:15px;box-shadow:var(--shadow)}label{font-size:12px;color:#b8c9d6;display:block;font-weight:650;margin-bottom:6px}.search-row{display:grid;grid-template-columns:1fr 190px auto;gap:12px;align-items:end}input,select{border:1px solid #385367;border-radius:8px;background:#0d1a2a;color:var(--text);padding:11px 12px;width:100%;min-width:0}input:focus,select:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.primary{border:0;border-radius:8px;background:var(--accent);color:#08251f;font-weight:750;padding:12px 20px;white-space:nowrap}.primary:disabled{opacity:.55;cursor:wait}.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}.chips small{color:var(--muted);margin-right:3px}.chip{border:1px solid #355265;background:transparent;color:var(--text);border-radius:20px;padding:5px 12px;font-size:12px}.chip:hover{border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:1fr 1fr 1.15fr;gap:15px;margin-top:24px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;min-width:0;box-shadow:var(--shadow);overflow:hidden}.panel-head{display:flex;gap:10px;align-items:start;padding:17px 15px;border-bottom:1px solid var(--line);min-height:89px}.step{background:#28405b;color:var(--accent2);padding:4px 9px;border-radius:7px;font:700 14px ui-monospace,monospace}.panel h2{font-size:18px;margin:0;line-height:1.25}.panel-head p{font-size:12px;color:var(--muted);margin:4px 0 0}.panel-body{padding:12px;min-height:300px}.empty{color:var(--muted);padding:20px 8px;font-size:14px}.entry{width:100%;display:block;text-align:left;background:#0d1a2a;color:var(--text);padding:13px;margin-bottom:8px;border:1px solid #294054;border-radius:8px}.entry:hover,.entry.selected{border-color:var(--accent);background:#19343c}.entry-title{display:block;font-weight:650;line-height:1.4;overflow-wrap:anywhere}.meta{font:11px/1.8 ui-monospace,monospace;color:var(--muted);display:block;margin-top:6px}.why{font-size:12px;color:#b8c8d5;display:block;margin-top:7px}.tag{display:inline-block;color:var(--accent);font:11px ui-monospace,monospace;padding:4px 7px;border:1px solid #385e61;background:#1c373d;border-radius:5px;margin:7px 0}.evidence{margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;color:#e7eff5;background:#0b1927;padding:17px;border-left:3px solid var(--accent);border-radius:5px;min-height:90px}.warn{margin:12px 0;color:#efd2a2;font-size:12px}.status{margin:14px 0 0;color:var(--muted);min-height:25px;font:12px/1.65 ui-monospace,monospace}.status.error{color:#ffacac}.foot{margin-top:25px;display:flex;align-items:baseline;justify-content:space-between;gap:20px;flex-wrap:wrap;color:var(--muted);font-size:13px}.foot strong{color:var(--text)}.outline-count{color:var(--accent);font:12px ui-monospace,monospace;display:block;margin:4px 0 9px}
+@media(max-width:870px){.grid{grid-template-columns:1fr 1fr}.panel:last-child{grid-column:1/-1}.panel-body{min-height:180px}.search-row{grid-template-columns:1fr 155px}.primary{grid-column:1/-1}}
+@media(max-width:560px){.wrap{width:92%}.top-right{gap:10px}.hero{padding:36px 0 25px}.search-row,.grid{grid-template-columns:1fr}.panel:last-child{grid-column:auto}.primary{grid-column:auto}.panel-head{min-height:0}.panel-body{min-height:100px}}
+</style>
+</head>
+<body>
+<main class="wrap">
+<header class="top">
+<div class="brand"><span class="logo" aria-hidden="true">⌕</span> Agent Search</div>
+<div class="top-right"><span class="pill">Hosted demo · sample corpus</span><a href="https://github.com/sriashritha28-svg/agent-search" target="_blank" rel="noopener">GitHub ↗</a></div>
+</header>
+<section class="hero">
+<div class="eyebrow">Team cyberslay · Hack the Flame 2.0</div>
+<h1>The right piece.<br><em>Not the whole page.</em></h1>
+<p>Explore a three-stage retrieval engine built for AI agents. Search a source, inspect its outline, and open just the evidence you need.</p>
+</section>
+<form id="search" class="toolbar">
+<div class="search-row">
+<div><label for="query">01 / Ask a question</label><input id="query" required maxlength="500" value="cache invalidation" placeholder="e.g. cache invalidation" autocomplete="off"></div>
+<div><label for="role">Agent role</label><select id="role"><option value="">Any role</option><option value="backend">Backend</option><option value="security">Security</option><option value="frontend">Frontend</option></select></div>
+<button class="primary" id="submit" type="submit">Find sources →</button>
+</div>
+<div class="chips"><small>Try a sample:</small><button class="chip" type="button" data-query="cache">Cache</button><button class="chip" type="button" data-query="invalidation">Invalidation</button><button class="chip" type="button" data-query="auth">Authentication</button><button class="chip" type="button" data-query="token">Tokens</button></div>
+</form>
+<p class="status" id="status" role="status" aria-live="polite">Ready to search the bundled sample documents.</p>
+<section class="grid" aria-label="Search workflow">
+<article class="panel"><div class="panel-head"><span class="step">01</span><div><h2>Find</h2><p>Ranked source links · dates · trust</p></div></div><div class="panel-body" id="results"><p class="empty">Search to discover a source.</p></div></article>
+<article class="panel"><div class="panel-head"><span class="step">02</span><div><h2>Inspect</h2><p>Compact, addressable outline</p></div></div><div class="panel-body" id="outline"><p class="empty">Choose a source to see its outline.</p></div></article>
+<article class="panel"><div class="panel-head"><span class="step">03</span><div><h2>Open</h2><p>Only the selected evidence</p></div></div><div class="panel-body" id="evidence"><p class="empty">Choose a section to retrieve its evidence.</p></div></article>
+</section>
+<footer class="foot"><div><strong>Real endpoints, small public corpus.</strong><br>The hosted demo doesn't require API credentials or fetch arbitrary URLs.</div><div>Full live web search &amp; PDF extraction are available in the <a href="https://github.com/sriashritha28-svg/agent-search">GitHub project</a>.</div></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let state={query:"",url:"",serial:0};
+function el(tag,cls,text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node}
+function clear(id,placeholder){$(id).replaceChildren(el("p","empty",placeholder))}
+function status(text,error=false){$("status").textContent=text;$("status").className=error?"status error":"status"}
+async function api(path,body){
+ const start=performance.now();
+ const r=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({contract:"agent-search/1",...body})});
+ const j=await r.json();if(!r.ok)throw new Error(j?.error?.message||"Request failed");
+ return {data:j,ms:Math.round(performance.now()-start)};
+}
+function selected(id,button){$(id).querySelectorAll("button").forEach(b=>{b.classList.remove("selected");b.setAttribute("aria-pressed","false")});button.classList.add("selected");button.setAttribute("aria-pressed","true")}
+function warningList(list){if(!list?.length)return null;const p=el("p","warn",list.map(w=>w.code+": "+w.detail).join(" · "));return p}
+async function search(){
+ const serial=++state.serial; state.query=$("query").value.trim();state.url="";
+ if(!state.query)return;
+ $("submit").disabled=true;clear("results","Finding sources…");clear("outline","Choose a source.");clear("evidence","Choose a slice.");status("POST /find");
+ try{
+  const {data,ms}=await api("/find",{query:state.query,role:$("role").value||null,freshness:null});if(serial!==state.serial)return;
+  $("results").replaceChildren();
+  if(!data.results.length){clear("results","No sample matches. Try cache or auth.");status("No matches · "+ms+" ms");return}
+  let first;
+  for(const result of data.results){
+   const b=el("button","entry");b.type="button";b.setAttribute("aria-pressed","false");b.append(el("span","entry-title",result.title),el("span","tag","Trust "+Math.round(result.trust*100)+"%"),el("span","meta",result.date||"Date unknown"),el("span","why",result.why));b.onclick=()=>inspect(result.url,b);$("results").append(b);first??=b;
+  }
+  status(data.results.length+" source(s) found · "+ms+" ms");
+  if(first)first.click();
+ }catch(e){if(serial===state.serial)status(e.message,true)}finally{$("submit").disabled=false}
+}
+async function inspect(url,button){
+ const serial=++state.serial;state.url=url;selected("results",button);clear("outline","Inspecting source…");clear("evidence","Choose a slice.");status("POST /inspect");
+ try{
+  const {data,ms}=await api("/inspect",{url,query:state.query});if(serial!==state.serial)return;
+  $("outline").replaceChildren(el("span","outline-count",data.outline.length+" addressable slices"));let first;
+  for(const slice of data.outline){
+   const b=el("button","entry");b.type="button";b.setAttribute("aria-pressed","false");b.append(el("span","entry-title",slice.title),el("span","meta",slice.kind+" · estimated "+slice.tokens+" tokens"));b.onclick=()=>openSlice(url,slice.slice_id,b);$("outline").append(b);first??=b;
+  }
+  const warning=warningList(data.warnings);if(warning)$("outline").append(warning);
+  status("Outline ready · "+ms+" ms");if(first)first.click();
+ }catch(e){if(serial===state.serial)status(e.message,true)}
+}
+async function openSlice(url,id,button){
+ const serial=++state.serial;selected("outline",button);clear("evidence","Opening selected evidence…");status("POST /open");
+ try{
+  const {data,ms}=await api("/open",{url,slice_id:id});if(serial!==state.serial)return;
+  $("evidence").replaceChildren(el("span","tag",data.kind+" · "+(data.date||"undated")),el("pre","evidence",data.content),el("span","meta","Slice ID: "+data.slice_id+" · "+Math.ceil(data.content.length/4)+" estimated tokens"));
+  const warning=warningList(data.warnings);if(warning)$("evidence").append(warning);
+  status("Find → inspect → open complete. Last call: "+ms+" ms.");
+ }catch(e){if(serial===state.serial)status(e.message,true)}
+}
+$("search").addEventListener("submit",e=>{e.preventDefault();search()});
+document.querySelectorAll("[data-query]").forEach(b=>b.onclick=()=>{$("query").value=b.dataset.query;search()});
+search();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: agent-search-cyberslay
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: node src/public-server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.24.0
