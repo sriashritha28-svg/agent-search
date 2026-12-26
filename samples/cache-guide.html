@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+  <body>
+    <article data-title="Cache Guide" data-date="2026-11-02" data-roles="backend,platform">
+      <h1>Cache Guide</h1>
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>This handbook describes how backend services store and expire cached responses.</p>
+      </section>
+      <section id="cache-keys">
+        <h2>Cache keys</h2>
+        <p>Include the resource id and the response variant in every cache key.</p>
+      </section>
+      <section id="invalidation">
+        <h2>Invalidation</h2>
+        <p>Purge stale entries as soon as the underlying record changes.</p>
+        <p>Prefer targeted deletes over flushing the whole cache.</p>
+      </section>
+      <section id="time-to-live">
+        <h2>Time to live</h2>
+        <p>Set a short TTL for data that clients expect to see updated within a minute.</p>
+      </section>
+    </article>
+  </body>
+</html>

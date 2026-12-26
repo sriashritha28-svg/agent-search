@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+  <body>
+    <article data-title="Authentication Guide" data-date="2024-03-12" data-roles="backend,security">
+      <h1>Authentication Guide</h1>
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>This handbook describes how backend services issue and check access tokens.</p>
+      </section>
+      <section id="issuing-tokens">
+        <h2>Issuing tokens</h2>
+        <p>A token service signs a short-lived access token after the client presents valid credentials.</p>
+      </section>
+      <section id="token-refresh">
+        <h2>Token refresh</h2>
+        <p>Rotate the refresh token on every use and reject a reused refresh token immediately.</p>
+        <p>Store only a hash of the refresh token on the server.</p>
+      </section>
+      <section id="session-revocation">
+        <h2>Session revocation</h2>
+        <p>Revoke every session for a user when their password changes.</p>
+      </section>
+    </article>
+  </body>
+</html>
