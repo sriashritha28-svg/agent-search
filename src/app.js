@@ -2,10 +2,11 @@ import express from "express";
 import { loadCorpus } from "./corpus.js";
 import { fetchHtml } from "./fetch-html.js";
 import { ERROR_CODES, PageError } from "./page-error.js";
-import { adaptSearchQuery, mergeResults, parseFreshness, rankPages, rankWebResults } from "./rank.js";
+import { adaptSearchQuery, parseFreshness, rankPages, rankWebResults } from "./rank.js";
 import { inspectPage, makeWarning, openSlice } from "./slices.js";
 import { parseSource, searchSource } from "./source-search.js";
 import { parseWebPage } from "./web-page.js";
+import { parsePdfPage } from "./pdf-page.js";
 import { searchWeb } from "./you-search.js";
 
 const CONTRACT_VERSION = "agent-search/1";
@@ -14,6 +15,7 @@ const OPEN_MAX_BYTES = 256 * 1024;
 
 export function createApp(pages = loadCorpus(), options = {}) {
   const byUrl = new Map(pages.map((page) => [page.url, page]));
+  const pdfCache = new Map();
   const app = express();
   app.use(express.json());
   app.use((error, _req, res, next) => {
@@ -87,7 +89,7 @@ export function createApp(pages = loadCorpus(), options = {}) {
         role: roleResult.value,
         freshness: freshnessResult.value,
       });
-      res.json(fitFindResponse(mergeResults(local, web), FIND_INSPECT_MAX_BYTES));
+      res.json(fitFindResponse(web.length > 0 ? web : local, FIND_INSPECT_MAX_BYTES));
     } catch (error) {
       sendPageError(res, error);
     }
@@ -103,7 +105,7 @@ export function createApp(pages = loadCorpus(), options = {}) {
     if (!query) return sendError(res, 400, "unsupported", "query is required");
 
     try {
-      const page = await loadPage(url);
+      const page = await loadPage(url, req.body.account);
       const inspected = inspectPage(page, query);
       res.json(fitInspectResponse(inspected, FIND_INSPECT_MAX_BYTES));
     } catch (error) {
@@ -121,7 +123,7 @@ export function createApp(pages = loadCorpus(), options = {}) {
     if (!sliceId) return sendError(res, 400, "unsupported", "slice_id is required");
 
     try {
-      const page = await loadPage(url);
+      const page = await loadPage(url, req.body.account);
       const slice = openSlice(page, sliceId);
       if (!slice) return sendError(res, 404, "not_found", "slice_id not found");
       res.json(fitOpenResponse(slice, OPEN_MAX_BYTES));
@@ -132,15 +134,26 @@ export function createApp(pages = loadCorpus(), options = {}) {
 
   return app;
 
-  async function loadPage(url) {
+  async function loadPage(url, account) {
     if (url.startsWith("doc:")) {
       const page = byUrl.get(url);
       if (!page) throw new PageError(404, "url not found", "not_found");
       return page;
     }
+    const cached = !account && pdfCache.get(url);
+    if (cached && cached.expires > Date.now()) return cached.page;
     const fetched = await fetchHtml(url, options);
-    const page = parseWebPage(fetched.finalUrl, fetched.html);
+    const page = fetched.pdf
+      ? await parsePdfPage(fetched.finalUrl, fetched.pdf)
+      : parseWebPage(fetched.finalUrl, fetched.html);
     page.warnings.push(...fetched.extraWarnings);
+    if (fetched.pdf && !account) {
+      // Keep the parsed document briefly so inspect/open share stable slice IDs.
+      // Credentials never form cache keys and authenticated requests bypass it.
+      pdfCache.delete(url);
+      pdfCache.set(url, { page, expires: Date.now() + 120000 });
+      while (pdfCache.size > 6) pdfCache.delete(pdfCache.keys().next().value);
+    }
     return page;
   }
 }

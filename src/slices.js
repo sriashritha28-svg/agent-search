@@ -70,10 +70,46 @@ function scoreSection(section, terms, phrase) {
   if (section.kind === "table" && bodyHits > 0 && /\b(table|rate|rates|price|prices|percent|percentage|data|statistics|comparison|amount|cost|fee|fees|year)\b/i.test(phrase)) {
     relevance += 0.65;
   }
+  // A query about a measured value should surface the row that contains the
+  // matching label AND the numerical evidence, rather than surrounding prose.
+  relevance += numericRowEvidence(section, terms, phrase);
   // Prefer the original section on equal evidence; a later part can still win
   // when it contains the requested terms that the first part lacks.
   if (/-part-\d+$/.test(section.slice_id || "")) relevance -= 0.5;
   return { relevance: Math.max(0.01, relevance), matches: true };
+}
+
+const ROW_STOP = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "was", "were", "what", "which", "how", "with", "according", "per", "answer", "report", "reports", "statement", "statements", "consolidated", "million", "millions", "dollars", "usd", "s"]);
+
+function numericRowEvidence(section, terms, phrase) {
+  const numericIntent = /\b(net|total|amount|value|rate|rates|count|cost|price|assets|liabilities|income|revenue|inventory|inventories|population|change|percentage|percent|million|millions|medals|goals|balance|number|how many|how much|how old|difference|versus)\b/i.test(phrase);
+  if (!numericIntent && /\b(meaning|definition|explain|why|how does)\b/i.test(phrase)) return 0;
+  const queryTerms = terms.filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d{4}$/.test(term));
+  if (!queryTerms.length) return 0;
+  const querySet = new Set(queryTerms);
+  const headingTerms = new Set(tokenize(section.heading));
+  const headingHits = queryTerms.filter((term) => headingTerms.has(term)).length;
+  let best = 0;
+  for (const line of String(section.text || "").split("\n")) {
+    if (!line.includes("|")) continue;
+    const cells = line.split("|").map((cell) => cell.trim());
+    const values = cells.slice(1).filter((cell) => /^\(?\s*[+$€£₹−-]?\s*\d[\d,.]*\s*%?\s*\)?(?:\s*\*)?$/.test(cell));
+    if (!values.length) continue;
+    // A table of contents is navigation, not evidence for a value.
+    if (values.length === 1 && (/^note\s+\d+\b/i.test(cells[0]) || /table of contents|contents|index/i.test(section.heading))) continue;
+    const labelTerms = [...new Set(tokenize(cells[0]))].filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d+$/.test(term));
+    if (!labelTerms.length) continue;
+    const labelHits = labelTerms.filter((term) => querySet.has(term)).length;
+    if (!labelHits) continue;
+    if (labelHits < 2 && queryTerms.length > 2 && !(numericIntent && headingHits > 0 && labelTerms.length === 1)) continue;
+    if (!numericIntent && labelHits / queryTerms.length < 0.6) continue;
+    const coverage = labelHits / queryTerms.length;
+    const specificity = labelHits / labelTerms.length;
+    const multipleValues = values.length > 1 ? 1.0 : 0.35;
+    const evidence = 5 * coverage + 2.5 * specificity + Math.min(labelHits, 4) * 0.35 + multipleValues;
+    best = Math.max(best, evidence * (numericIntent ? 1 : 0.65));
+  }
+  return best;
 }
 
 function searchable(value) {

@@ -49,7 +49,7 @@ const ROLE_HINTS = {
   product: ["product", "roadmap", "feature", "requirements", "customer", "metrics"],
   research: ["research", "paper", "benchmark", "methodology", "study", "findings"],
 };
-const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil"];
+const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil", ".gov.in", ".ac.in", ".gov.uk", ".gov.au", ".edu.au", ".gc.ca"];
 const AUTHORITATIVE_DOC_HOSTS = [
   "developer.mozilla.org",
   "nodejs.org",
@@ -182,7 +182,8 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
   for (let index = 0; index < total; index += 1) {
     const item = usable[index];
     const parsed = httpUrl(item.url);
-    const date = calendarDate(item.page_age);
+    const date = [item.page_age, item.date, item.published_at, item.published_date, item.published_time]
+      .map(calendarDate).find(Boolean) ?? null;
     const relevance = relevanceScore(item, index, total, terms);
     const credibility = credibilityScore(parsed);
     const fresh = freshnessScore(freshness, date, now, {
@@ -192,15 +193,15 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
     const roleFit = roleScore(item, parsed, role, roleTerms);
     const trust = role
       ? officialDoc
-        ? round(relevance.score * 0.28 + credibility.score * 0.46 + fresh.score * 0.08 + roleFit.score * 0.18)
+        ? round(relevance.score * 0.38 + credibility.score * 0.36 + fresh.score * 0.08 + roleFit.score * 0.18)
         : freshness
-          ? round(relevance.score * 0.32 + credibility.score * 0.2 + fresh.score * 0.28 + roleFit.score * 0.2)
-          : round(relevance.score * 0.42 + credibility.score * 0.23 + fresh.score * 0.13 + roleFit.score * 0.22)
+          ? round(relevance.score * 0.32 + credibility.score * 0.17 + fresh.score * 0.33 + roleFit.score * 0.18)
+          : round(relevance.score * 0.46 + credibility.score * 0.19 + fresh.score * 0.10 + roleFit.score * 0.25)
       : officialDoc
-        ? round(relevance.score * 0.35 + credibility.score * 0.55 + fresh.score * 0.1)
+        ? round(relevance.score * 0.45 + credibility.score * 0.45 + fresh.score * 0.1)
         : freshness
-          ? round(relevance.score * 0.4 + credibility.score * 0.25 + fresh.score * 0.35)
-          : round(relevance.score * 0.55 + credibility.score * 0.3 + fresh.score * 0.15);
+          ? round(relevance.score * 0.38 + credibility.score * 0.19 + fresh.score * 0.43)
+          : round(relevance.score * 0.62 + credibility.score * 0.23 + fresh.score * 0.15);
 
     const reasons = [relevance.reason, fresh.reason, credibility.reason];
     if (roleFit.reason) reasons.push(roleFit.reason);
@@ -215,7 +216,16 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
   }
 
   ranked.sort(compareRanked);
-  return ranked.slice(0, MAX_RESULTS);
+  // Fragment variants of a URL refer to one fetched document. Avoid spending
+  // result slots on duplicates so agents can find independent sources.
+  const seen = new Set();
+  return ranked.filter((item) => {
+    const key = httpUrl(item.url);
+    key.hash = "";
+    if (seen.has(key.href)) return false;
+    seen.add(key.href);
+    return true;
+  }).slice(0, MAX_RESULTS);
 }
 
 function roleScore(item, parsed, role, roleTerms) {
@@ -278,20 +288,28 @@ function compareRanked(a, b) {
 }
 
 function relevanceScore(item, index, total, terms) {
+  // Use the provider position as a small prior, not as the primary evidence.
   const positionScore = 1 - index / Math.max(total, 1);
-  const text = [item.title, item.description, ...(Array.isArray(item.snippets) ? item.snippets : [])]
-    .filter((part) => typeof part === "string")
-    .join(" ");
-  const tokens = new Set(tokenize(text));
-  const hits = terms.filter((term) => tokens.has(term));
-  const overlap = terms.length === 0 ? 0 : hits.length / terms.length;
-  const score = terms.length === 0 ? positionScore : positionScore * 0.65 + overlap * 0.35;
+  const stop = new Set(["a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "is", "are", "what", "which", "how", "does", "with", "from", "by", "at", "find", "show", "me"]);
+  const significant = terms.filter((term) => !stop.has(term));
+  const keyTerms = significant.length ? significant : terms;
+  if (!keyTerms.length) return { score: positionScore, reason: `position ${index + 1} of ${total}` };
+  const parsed = httpUrl(item.url);
+  const title = [item.title, parsed?.pathname].filter(Boolean).join(" ");
+  const text = [title, item.description, ...(Array.isArray(item.snippets) ? item.snippets : [])]
+    .filter((part) => typeof part === "string").join(" ");
+  const titleTerms = new Set(tokenize(title));
+  const bodyTerms = new Set(tokenize(text));
+  const hits = keyTerms.filter((term) => bodyTerms.has(term));
+  const titleHits = keyTerms.filter((term) => titleTerms.has(term));
+  const coverage = hits.length / keyTerms.length;
+  const titleCoverage = titleHits.length / keyTerms.length;
+  const phrase = keyTerms.join(" ");
+  const hasPhrase = phrase && (" " + tokenize(text).join(" ") + " ").includes(" " + phrase + " ");
+  const score = 0.20 * positionScore + 0.45 * coverage + 0.25 * titleCoverage + 0.10 * (hasPhrase ? 1 : 0);
   return {
     score,
-    reason:
-      terms.length === 0
-        ? `position ${index + 1} of ${total}`
-        : `position ${index + 1} of ${total}, matched ${hits.length}/${terms.length} terms`,
+    reason: `matched ${hits.length}/${keyTerms.length} key query terms${hits.length ? ": " + hits.slice(0, 5).map((term) => term.slice(0, 24)).join(", ") : ""}; title or URL matched ${titleHits.length}; provider rank ${index + 1}`,
   };
 }
 

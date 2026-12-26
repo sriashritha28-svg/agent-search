@@ -2,8 +2,9 @@ import { PageError } from "./page-error.js";
 
 const REDIRECT = new Set([301, 302, 303, 307, 308]);
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
+const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
-export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_HTML_BYTES } = {}) {
+export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES } = {}) {
   const start = parseHttpUrl(rawUrl);
   const signal = AbortSignal.timeout(fetchTimeoutMs);
   let current = start;
@@ -13,7 +14,7 @@ export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_
       const response = await fetch(current, {
         redirect: "manual",
         signal,
-        headers: { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1" },
+        headers: { accept: "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,*/*;q=0.1" },
       });
 
       if (REDIRECT.has(response.status)) {
@@ -22,6 +23,7 @@ export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_
         if (!location) throw new PageError(502, "page redirect is missing a location");
         if (redirects >= 5) throw new PageError(502, "page redirected too many times");
         const next = new URL(location, current);
+        if (next.username || next.password) throw new PageError(502, "page redirected to credentials", "blocked");
         if (next.protocol !== "http:" && next.protocol !== "https:") {
           throw new PageError(502, "page redirected to a non-http url", "blocked");
         }
@@ -41,7 +43,13 @@ export async function fetchHtml(rawUrl, { fetchTimeoutMs = 8000, maxBytes = MAX_
       }
 
       const type = response.headers.get("content-type") || "";
-      const html = await readLimited(response, maxBytes);
+      const likelyPdf = /application\/pdf/i.test(type) || (!isHtmlType(type) && /\.pdf$/i.test(new URL(current).pathname));
+      const bytes = await readLimited(response, likelyPdf ? maxPdfBytes : maxBytes);
+      if (bytes.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
+        return { finalUrl: current, pdf: bytes, extraWarnings: [] };
+      }
+      if (bytes.byteLength > maxBytes) throw new PageError(413, "page exceeded size limit");
+      const html = bytes.toString("utf8");
       if (!isHtmlType(type) && !looksLikeHtml(html)) {
         throw new PageError(415, "page is not HTML", "unsupported");
       }
@@ -92,9 +100,9 @@ async function readLimited(response, maxBytes) {
     throw new PageError(413, "page exceeded size limit");
   }
   if (!response.body) {
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new PageError(413, "page exceeded size limit");
-    return text;
+    const data = Buffer.from(await response.arrayBuffer());
+    if (data.byteLength > maxBytes) throw new PageError(413, "page exceeded size limit");
+    return data;
   }
 
   const reader = response.body.getReader();
@@ -110,7 +118,7 @@ async function readLimited(response, maxBytes) {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8");
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 }
 
 async function cancelBody(response) {
