@@ -1,4 +1,4 @@
-﻿import * as cheerio from "cheerio";
+import * as cheerio from "cheerio";
 import { PageError } from "./page-error.js";
 import { calendarDate } from "./rank.js";
 
@@ -84,7 +84,17 @@ export async function searchSource(
     return parseSearchResponse(response);
   }
 
-  const landing = await fetcher(startUrl.href);
+  let landing;
+  try {
+    landing = await fetcher(startUrl.href);
+  } catch (error) {
+    // Some JSON search endpoints require a query and reject their bare URL.
+    // Try the documented common q parameter once, rather than abandoning search.
+    if (!(error instanceof PageError) || !/returned (400|404|422)$/.test(error.message)) throw error;
+    const queryUrl = new URL(source.searchUrl);
+    queryUrl.searchParams.set("q", query);
+    return parseSearchResponse(await fetcher(queryUrl.href));
+  }
   if (isJsonResponse(landing)) {
     const queryUrl = new URL(source.searchUrl);
     queryUrl.searchParams.set("q", query);
@@ -346,7 +356,7 @@ function parseJsonResults(payload, baseUrl) {
   const items = [];
   for (const entry of candidates) {
     if (!entry || typeof entry !== "object") continue;
-    const rawUrl = entry.url || entry.href || entry.link || entry.uri || entry.path;
+    const rawUrl = entry.url || entry.href || entry.link || entry.uri || entry.path || entry.document_url || entry.target_url;
     const resolved = resolveResultUrl(rawUrl, baseUrl);
     if (!resolved) continue;
 

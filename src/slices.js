@@ -1,4 +1,5 @@
 import { calendarDate, tokenize } from "./rank.js";
+import { evidenceContext, coverage, termSet, bestPassage } from "./evidence-ranking.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_OUTLINE_ENTRIES = 24;
@@ -11,8 +12,9 @@ const WARNING_CODES = new Set(["login_required", "not_found", "outdated", "injec
 export function inspectPage(page, query, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
   const phrase = searchable(query);
+  const context = evidenceContext(page, query);
   const scored = page.sections.flatMap((section, index) => {
-    const { relevance, matches } = scoreSection(section, terms, phrase);
+    const { relevance, matches, passage } = scoreSection(section, terms, phrase, context);
     const sliceId = normalizeSliceId(section.slice_id, index);
     const base = {
       index, relevance, matches,
@@ -23,14 +25,15 @@ export function inspectPage(page, query, now = new Date()) {
         tokens: estimateTokens(section.text),
       },
     };
-    const focus = focusedRows(section, sliceId, terms, phrase);
+    const rowFocus = focusedRows(section, sliceId, terms, phrase);
+    const focus = rowFocus || focusedPassage(section, sliceId, passage, context);
     if (!focus) return [base];
     return [{
       index, matches: true, relevance: relevance + 0.6,
       yearColumns: focus.yearColumns,
       entry: {
         slice_id: focus.id,
-        kind: "table",
+        kind: rowFocus ? "table" : "section",
         title: normalizeTitle(focus.title, focus.id),
         tokens: estimateTokens(focus.content),
       },
@@ -68,26 +71,30 @@ export function inspectPage(page, query, now = new Date()) {
 
 // Heading matches identify focused sections more reliably than word hits
 // inherited from a long parent section or navigation list.
-function scoreSection(section, terms, phrase) {
+function scoreSection(section, terms, phrase, context) {
   if (!terms.length) return { relevance: 0, matches: false };
   const heading = searchable(section.heading);
   const body = searchable(section.text);
-  const headingTerms = new Set(tokenize(section.heading || ""));
-  const bodyTerms = new Set(tokenize(section.text || ""));
-  const headingHits = terms.filter((term) => headingTerms.has(term)).length;
-  const bodyHits = terms.filter((term) => bodyTerms.has(term)).length;
-  const hits = terms.filter((term) => headingTerms.has(term) || bodyTerms.has(term)).length;
-  if (!hits) return { relevance: -1, matches: false };
+  const headingTerms = termSet(section.heading || "");
+  const bodyTerms = termSet(section.text || "");
+  const headingCoverage = coverage(headingTerms, context);
+  const bodyCoverage = coverage(bodyTerms, context);
+  const combinedCoverage = coverage(new Set([...headingTerms, ...bodyTerms]), context);
+  const bodyHits = context.terms.filter((term) => bodyTerms.has(term)).length;
+  if (!combinedCoverage) return { relevance: -1, matches: false };
   const phraseIn = (value) => phrase && (" " + value + " ").includes(" " + phrase + " ");
   const size = estimateTokens(section.text);
-  const coverage = hits / terms.length;
-  let relevance = 4 * coverage + 3 * headingHits / terms.length + bodyHits / terms.length;
+  let relevance = 4 * combinedCoverage + 2.5 * headingCoverage + 2.5 * bodyCoverage;
+  const passage = context.terms.length >= 4 && bodyCoverage >= .25 && size > 45 && section.kind !== "table" && section.kind !== "code"
+    ? bestPassage(section.text, context) : null;
+  if (passage) relevance += Math.min(2.2, passage.score * .55);
   if (phraseIn(heading)) relevance += 2;
   if (phraseIn(body)) relevance += 1;
   if (heading === phrase) relevance += 1;
   if (size) relevance += 0.5 / (1 + size / 150);
   else relevance -= 4;
   if (/^(table of contents|contents|navigation|index|menu)( |$)/i.test(heading)) relevance -= 5;
+  if (Array.isArray(section.context) && section.context.some(label=>/rejected alternatives|discarded proposals/i.test(label)) && !/\b(reject|rejected|alternative|alternatives|discarded)\b/i.test(phrase)) relevance -= 1.1;
   if (section.kind === "table" && bodyHits > 0 && /\b(table|rate|rates|price|prices|percent|percentage|data|statistics|comparison|amount|cost|fee|fees|year)\b/i.test(phrase)) {
     relevance += 0.65;
   }
@@ -97,7 +104,24 @@ function scoreSection(section, terms, phrase) {
   // Prefer the original section on equal evidence; a later part can still win
   // when it contains the requested terms that the first part lacks.
   if (/-part-\d+$/.test(section.slice_id || "")) relevance -= 0.5;
-  return { relevance: Math.max(0.01, relevance), matches: true };
+  return { relevance: Math.max(0.01, relevance), matches: true, passage };
+}
+
+function focusedPassage(section, id, passage, context) {
+  if (!passage || context.terms.length < 4 || passage.matched.length < 2 || passage.coverage < .32) return null;
+  if (section.kind === "table" || section.kind === "code" || String(section.text).length < 900) return null;
+  const focusId = `${id}~text~${passage.start}-${passage.end}`;
+  if (focusId.length > MAX_SLICE_ID_LENGTH) return null;
+  const content = renderPassage(section, passage.start, passage.end);
+  if (!content || content.length > String(section.text).length * .72) return null;
+  return { id: focusId, content, title: String(section.heading || "Evidence").slice(0,120) + " — focused passage" };
+}
+
+function renderPassage(section, start, end) {
+  const text = String(section.text || "");
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > text.length || end-start>1050) return null;
+  const heading = String(section.heading || "").trim();
+  return (heading ? heading + "\n" : "") + text.slice(start,end).trim();
 }
 
 const ROW_STOP = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "was", "were", "what", "which", "how", "with", "according", "per", "answer", "report", "reports", "statement", "statements", "consolidated", "million", "millions", "dollars", "usd", "s"]);
@@ -245,6 +269,14 @@ export function openSlice(page, sliceId, now = new Date()) {
       date: calendarDate(page.date),
       warnings: collectPageWarnings(page, now),
     };
+  }
+  const passage = String(sliceId).match(/^(.*)~text~(\d+)-(\d+)$/);
+  if (passage) {
+    const section = page.sections.find((item,index)=>normalizeSliceId(item.slice_id,index)===passage[1]);
+    if (!section || section.kind === "table" || section.kind === "code") return null;
+    const content = renderPassage(section, Number(passage[2]), Number(passage[3]));
+    if (!content) return null;
+    return {slice_id:sliceId,kind:"section",content,date:calendarDate(page.date),warnings:collectPageWarnings(page,now)};
   }
   const match = String(sliceId).match(/^(.*)~rows~(\d+(?:-\d+){0,3})$/);
   if (!match) return null;

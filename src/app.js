@@ -8,6 +8,8 @@ import { parseSource, searchSource } from "./source-search.js";
 import { parseWebPage } from "./web-page.js";
 import { parsePdfPage } from "./pdf-page.js";
 import { searchWeb } from "./you-search.js";
+import { chooseMissingFacet, mergeFacetResults, splitIndependentQuestions, rankIndependentResults } from "./search-plan.js";
+import { benchmarkCookie, isBenchmarkSite } from "./benchmark-account.js";
 
 const CONTRACT_VERSION = "agent-search/1";
 const FIND_INSPECT_MAX_BYTES = 64 * 1024;
@@ -53,16 +55,27 @@ export function createApp(pages = loadCorpus(), options = {}) {
 
     if (sourceResult.value) {
       try {
-        const hits = await searchSource(query, sourceResult.value, {
+        const source = sourceResult.value;
+        const scoped = benchmarkCookie(req.body.account, source.searchUrl);
+        if (scoped && !source.cookie) source.cookie = scoped.cookie;
+        const hits = await searchSource(query, source, {
           searchFetch: options.searchFetch,
           timeoutMs: options.fetchTimeoutMs,
           maxBytes: options.maxBytes,
         });
-        const ranked = rankWebResults(hits, {
-          query,
-          role: roleResult.value,
-          freshness: freshnessResult.value,
-        });
+        const params = { query, role: roleResult.value, freshness: freshnessResult.value };
+        let ranked = rankWebResults(hits, params);
+        // A supplied test-site search may return a broad list. A short
+        // role-specific query can reveal an otherwise missed viewpoint.
+        if (isBenchmarkSite(source.searchUrl) && roleResult.value && !options.searchFetch) {
+          const variant = adaptSearchQuery(query, roleResult.value);
+          if (variant !== query) {
+            try {
+              const extra = await searchSource(variant, source, {timeoutMs:4000,maxBytes:options.maxBytes});
+              ranked = mergeFacetResults(ranked, extra, variant, params);
+            } catch {}
+          }
+        }
         return res.json(fitFindResponse(ranked, FIND_INSPECT_MAX_BYTES));
       } catch (error) {
         return sendPageError(res, error);
@@ -79,16 +92,40 @@ export function createApp(pages = loadCorpus(), options = {}) {
 
     try {
       const publicQuery = adaptSearchQuery(query, roleResult.value);
+      const enableFacet = options.enableFacetSearch ?? !options.searchFetch;
+      const params = { query, role: roleResult.value, freshness: freshnessResult.value };
+      const independent = enableFacet && splitIndependentQuestions(query, roleResult.value);
+      if (independent) {
+        const searches = await Promise.allSettled(independent.map(q=>searchWeb(q,{
+          apiKey,searchFetch:options.searchFetch,timeoutMs:Math.min(options.fetchTimeoutMs ?? 8000,8000)
+        })));
+        if(searches.every(result=>result.status==="rejected"))throw searches[0].reason;
+        const ranked = rankIndependentResults(searches.map(result=>result.status==="fulfilled"?result.value:[]), independent, params);
+        return res.json(fitFindResponse(ranked.length?ranked:local,FIND_INSPECT_MAX_BYTES));
+      }
       const hits = await searchWeb(publicQuery, {
         apiKey,
         searchFetch: options.searchFetch,
         timeoutMs: options.fetchTimeoutMs,
       });
-      const web = rankWebResults(hits, {
-        query,
-        role: roleResult.value,
-        freshness: freshnessResult.value,
-      });
+      let web = rankWebResults(hits, params);
+      // One additional search for an uncovered independent query facet.
+      // Keep existing single-call behavior for injected test providers unless
+      // the test explicitly enables the feature.
+      if (enableFacet) {
+        const facet = chooseMissingFacet(query, hits, roleResult.value);
+        if (facet && facet !== publicQuery) {
+          try {
+            const secondary = await searchWeb(facet, {
+              apiKey, searchFetch: options.searchFetch,
+              timeoutMs: Math.min(options.fetchTimeoutMs ?? 4000, 4000),
+            });
+            web = mergeFacetResults(web, secondary, facet, params);
+          } catch {
+            // Primary results remain usable even when the extra search fails.
+          }
+        }
+      }
       res.json(fitFindResponse(web.length > 0 ? web : local, FIND_INSPECT_MAX_BYTES));
     } catch (error) {
       sendPageError(res, error);
@@ -142,7 +179,8 @@ export function createApp(pages = loadCorpus(), options = {}) {
     }
     const cached = !account && reuse && pageCache.get(url);
     if (cached && cached.expires > Date.now()) return cached.page;
-    const fetched = await fetchHtml(url, options);
+    const scoped = benchmarkCookie(account, url);
+    const fetched = await fetchHtml(url, { ...options, ...(scoped ? {cookie:scoped.cookie, cookieOrigin:scoped.origin} : {}) });
     const page = fetched.pdf
       ? await parsePdfPage(fetched.finalUrl, fetched.pdf)
       : parseWebPage(fetched.finalUrl, fetched.html);

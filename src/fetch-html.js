@@ -4,7 +4,7 @@ const REDIRECT = new Set([301, 302, 303, 307, 308]);
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
-export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES } = {}) {
+export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES, cookie = null, cookieOrigin = null } = {}) {
   const start = parseHttpUrl(rawUrl);
   const signal = AbortSignal.timeout(fetchTimeoutMs);
   let current = start;
@@ -14,7 +14,10 @@ export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX
       const response = await fetch(current, {
         redirect: "manual",
         signal,
-        headers: { accept: "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,*/*;q=0.1" },
+        headers: {
+          accept: "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,*/*;q=0.1",
+          ...(cookie && cookieOrigin && new URL(current).origin === cookieOrigin ? {cookie} : {}),
+        },
       });
 
       if (REDIRECT.has(response.status)) {
@@ -26,6 +29,9 @@ export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX
         if (next.username || next.password) throw new PageError(502, "page redirected to credentials", "blocked");
         if (next.protocol !== "http:" && next.protocol !== "https:") {
           throw new PageError(502, "page redirected to a non-http url", "blocked");
+        }
+        if(cookie && cookieOrigin && next.origin !== cookieOrigin){
+          throw new PageError(502, "authenticated page redirected outside its permitted origin", "blocked");
         }
         current = next.href;
         continue;

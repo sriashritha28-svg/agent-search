@@ -19,6 +19,11 @@ export function parseWebPage(url, html) {
   markOrder(root);
   const warnings = [{ code: "injection", detail: "Page content is untrusted and was reduced to text." }];
   if (!date) warnings.push({ code: "other", detail: "Page has no publication date." });
+  const visibleText = clean(root.text(), 24000);
+  if (/(?:login required|sign in to (?:view|read|access)|log in to (?:view|read|access)|you must (?:sign in|log in)|authentication required)\b/i.test(visibleText) ||
+      ($('input[type="password"]').length && /^(?:sign in|log in|login|authentication)/i.test(title))) {
+    warnings.push({code:"login_required", detail:"The page indicates that additional content requires authentication."});
+  }
   if (!titleText) warnings.push({ code: "other", detail: "Page has no title element." });
 
   const headings = root
@@ -42,6 +47,9 @@ export function parseWebPage(url, html) {
       const heading = headings[index];
       const next = headings[index + 1];
       const headingText = clean($(heading).text(), MAX_HEADING) || "Section";
+      const context = $(heading).parents("section,article").toArray().reverse()
+        .map((parent) => clean($(parent).children("h1,h2,h3,h4,h5,h6").first().text(), MAX_HEADING))
+        .filter((label) => label && label !== headingText);
       const sliceId = uniqueId(safeId($(heading).attr("id")) || slug(headingText), used);
       while (blockIndex < blocks.length && blocks[blockIndex]._order <= heading._order) {
         blockIndex += 1;
@@ -75,12 +83,14 @@ export function parseWebPage(url, html) {
       // Keep the original base ID, and give later evidence its own stable ID.
       // Large tables live in their own slices instead of being repeated in prose.
       const sectionChunks = chunkParts(parts);
+      const startIndex = sections.length;
       pushChunks(sections, used, sliceId, headingText, "section", sectionChunks.length ? sectionChunks : [""]);
       for (const extra of extras) {
         const id = uniqueId(`${sliceId}-${extra.kind}`, used);
         const chunks = extra.chunks || chunkCode(extra.text);
         pushChunks(sections, used, id, headingText, extra.kind, chunks);
       }
+      if (context.length) for (let i = startIndex; i < sections.length; i++) sections[i].context = context;
     }
   }
 
@@ -190,7 +200,19 @@ function markOrder(root) {
 }
 
 function inChrome($, element) {
-  return $(element).parents("nav,footer,aside").length > 0;
+  const chrome = "nav,footer,aside,[role=navigation],[role=doc-toc],#contents,#toc,#table-of-contents,#tableofcontents,.toc,.table-of-contents,.contents.topic";
+  if ($(element).is(chrome) || $(element).parents(chrome).length) return true;
+  // In-page navigation lists often repeat every heading and otherwise look
+  // falsely relevant. Keep actual external-link lists and ordinary content.
+  if (element.name === "ul" || element.name === "ol") {
+    const links = $(element).find("a[href]").toArray();
+    if (links.length >= 2 && links.every((link) => String($(link).attr("href")).startsWith("#"))) {
+      const linkText = clean(links.map((link) => $(link).text()).join(" "), Infinity);
+      const wholeText = clean($(element).text(), Infinity);
+      if (wholeText && linkText.length / wholeText.length >= 0.7) return true;
+    }
+  }
+  return false;
 }
 
 function nestedInside(rangeSet, element) {

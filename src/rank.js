@@ -48,7 +48,19 @@ const ROLE_HINTS = {
   billing: ["billing", "pricing", "invoice", "cost", "subscription", "payment"],
   product: ["product", "roadmap", "feature", "requirements", "customer", "metrics"],
   research: ["research", "paper", "benchmark", "methodology", "study", "findings"],
+  safety: ["safety", "inspection", "hazard", "compliance", "code", "requirements"],
+  operations: ["operations", "implementation", "workflow", "maintenance", "requirements"],
+  business: ["business", "pricing", "cost", "customer", "management", "strategy"],
+  healthcare: ["healthcare", "clinical", "patient", "guideline", "safety"],
+  education: ["education", "curriculum", "teaching", "learning", "students"],
 };
+const ROLE_ALIASES = {
+  engineer: "backend", engineering: "backend", developer: "backend",
+  designer: "frontend", financial: "finance", accountant: "finance", auditor: "compliance",
+  inspector: "safety", risk: "security", privacy: "compliance", buyer: "business",
+  physician: "healthcare", teacher: "education", scientist: "research", researcher: "research",
+};
+const ROLE_STOP = new Set(["a","an","the","i","am","my","of","for","and","with","in","as","at","who","is","looking","for","role","team"]);
 const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil", ".gov.in", ".ac.in", ".gov.uk", ".gov.au", ".edu.au", ".gc.ca"];
 const AUTHORITATIVE_DOC_HOSTS = [
   "developer.mozilla.org",
@@ -93,11 +105,13 @@ export function adaptSearchQuery(query, role) {
 }
 
 function collectRoleTerms(role) {
-  const tokens = tokenize(role);
+  const tokens = tokenize(role).filter((token)=>!ROLE_STOP.has(token));
   const terms = new Set();
   for (const token of tokens) {
     terms.add(token);
-    const facets = ROLE_HINTS[token];
+    const alias = ROLE_ALIASES[token];
+    if (alias) terms.add(alias);
+    const facets = ROLE_HINTS[token] || ROLE_HINTS[alias];
     if (facets) {
       for (const facet of facets) terms.add(facet);
     }
