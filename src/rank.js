@@ -1,15 +1,72 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
-const FRESHNESS = new Set(["any", "recent", "stable"]);
+const MAX_RESULTS = 10;
+const MAX_WHY_CHARS = 300;
+const OFFICIAL_QUERY_TERMS = new Set([
+  "official",
+  "doc",
+  "docs",
+  "documentation",
+  "reference",
+  "spec",
+  "specification",
+  "rfc",
+  "standard",
+  "standards",
+  "manual",
+  "api",
+  "mdn",
+]);
+const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil"];
+const AUTHORITATIVE_DOC_HOSTS = [
+  "developer.mozilla.org",
+  "nodejs.org",
+  "w3.org",
+  "ietf.org",
+  "rfc-editor.org",
+  "python.org",
+  "react.dev",
+  "typescriptlang.org",
+  "go.dev",
+  "rust-lang.org",
+  "kubernetes.io",
+  "ecma-international.org",
+  "iso.org",
+  "ieee.org",
+];
+const AUTHORITATIVE_SUBDOMAINS = ["docs.", "developer.", "spec.", "reference."];
+const KNOWN_REFERENCE_HOSTS = ["wikipedia.org", "github.com"];
 
 export function tokenize(value) {
-  return value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return String(value ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
 
-export function isFreshness(value) {
-  return FRESHNESS.has(value);
+export function parseFreshness(value) {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, message: "freshness must be null or { max_age_days: positive integer }" };
+  }
+  const days = value.max_age_days;
+  if (typeof days !== "number" || !Number.isInteger(days) || days <= 0) {
+    return { ok: false, message: "freshness.max_age_days must be a positive integer" };
+  }
+  return { ok: true, value: { max_age_days: days } };
 }
 
-export function rankPages(pages, { query, role, freshness }, now = new Date()) {
+export function calendarDate(value) {
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s]\d{2}:\d{2}:\d{2})?/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+    return null;
+  }
+  return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+export function rankPages(pages, { query, role = null, freshness = null }, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
   const ranked = [];
 
@@ -22,58 +79,38 @@ export function rankPages(pages, { query, role, freshness }, now = new Date()) {
     if (hits.length === 0) continue;
 
     const match = hits.length / terms.length;
-    const roleFit = page.roles.includes(role) ? 1 : 0;
-    const ageDays = (now.getTime() - Date.parse(`${page.date}T00:00:00Z`)) / DAY_MS;
-    const { score: fresh, reason: freshReason } = freshnessScore(freshness, page.date, ageDays);
-    const trust = round(match * 0.7 + roleFit * 0.15 + fresh * 0.15);
+    const roleFit = role === null ? 0.5 : page.roles.includes(role) ? 1 : 0;
+    const date = calendarDate(page.date);
+    const fresh = freshnessScore(freshness, date, now, { officialDoc: false, authoritative: false });
+    const trust = round(match * 0.7 + roleFit * 0.15 + fresh.score * 0.15);
+    const roleReason =
+      role === null
+        ? "no role filter"
+        : roleFit
+          ? `role ${role} matches this page`
+          : `role ${role} is not listed on this page`;
 
     ranked.push({
       url: page.url,
-      title: page.title,
-      date: page.date,
+      title: cleanTitle(page.title, page.url),
+      date,
       trust,
-      reasons: [
-        `matched ${hits.length} of ${terms.length} query terms`,
-        roleFit ? `role ${role} matches this page` : `role ${role} is not listed on this page`,
-        freshReason,
-      ],
+      why: capText(
+        [`matched ${hits.length} of ${terms.length} query terms`, roleReason, fresh.reason].join("; "),
+        MAX_WHY_CHARS,
+      ),
     });
   }
 
-  ranked.sort((a, b) => b.trust - a.trust || b.date.localeCompare(a.date) || a.url.localeCompare(b.url));
-  return ranked;
+  ranked.sort(compareRanked);
+  return ranked.slice(0, MAX_RESULTS);
 }
 
-function freshnessScore(freshness, date, ageDays) {
-  if (freshness === "recent") {
-    const score = Math.max(0, 1 - ageDays / 730);
-    return {
-      score,
-      reason:
-        score > 0.5
-          ? `freshness recent favors the ${date} date`
-          : `freshness recent gives limited credit to the ${date} date`,
-    };
-  }
-  if (freshness === "stable") {
-    const established = ageDays >= 180;
-    return {
-      score: established ? 1 : 0.35,
-      reason: established
-        ? `freshness stable favors the established ${date} date`
-        : `freshness stable gives partial credit to the newer ${date} date`,
-    };
-  }
-  return { score: 0.5, reason: `freshness any keeps the ${date} date as context` };
-}
-
-const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil"];
-const KNOWN_REFERENCE_HOSTS = ["wikipedia.org", "developer.mozilla.org", "github.com", "nodejs.org", "w3.org"];
-
-export function rankWebResults(items, { query, freshness }, now = new Date()) {
+export function rankWebResults(items, { query, freshness = null }, now = new Date()) {
   const terms = [...new Set(tokenize(query))];
+  const officialDoc = terms.some((term) => OFFICIAL_QUERY_TERMS.has(term));
   const usable = items.filter((item) => httpUrl(item?.url));
-  const total = Math.min(usable.length, 10);
+  const total = Math.min(usable.length, MAX_RESULTS);
   const ranked = [];
 
   for (let index = 0; index < total; index += 1) {
@@ -82,26 +119,61 @@ export function rankWebResults(items, { query, freshness }, now = new Date()) {
     const date = calendarDate(item.page_age);
     const relevance = relevanceScore(item, index, total, terms);
     const credibility = credibilityScore(parsed);
-    const fresh = date
-      ? freshnessScore(freshness, date, (now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY_MS)
-      : { score: 0, reason: "freshness skipped because page_age has no calendar date" };
-    const trust = round((relevance.score + fresh.score + credibility.score) / 3);
-    const result = {
+    const fresh = freshnessScore(freshness, date, now, {
+      officialDoc,
+      authoritative: credibility.authoritative,
+    });
+    const trust = officialDoc
+      ? round(relevance.score * 0.35 + credibility.score * 0.55 + fresh.score * 0.1)
+      : freshness
+        ? round(relevance.score * 0.4 + credibility.score * 0.25 + fresh.score * 0.35)
+        : round(relevance.score * 0.55 + credibility.score * 0.3 + fresh.score * 0.15);
+
+    ranked.push({
       url: parsed.href,
       title: cleanTitle(item.title, parsed.href),
+      date,
       trust,
-      reasons: [relevance.reason, fresh.reason, credibility.reason],
-    };
-    if (date) result.date = date;
-    ranked.push(result);
+      why: capText([relevance.reason, fresh.reason, credibility.reason].join("; "), MAX_WHY_CHARS),
+    });
   }
 
   ranked.sort(compareRanked);
-  return ranked;
+  return ranked.slice(0, MAX_RESULTS);
 }
 
 export function mergeResults(local, web) {
-  return [...local, ...web].sort(compareRanked);
+  return [...local, ...web].sort(compareRanked).slice(0, MAX_RESULTS);
+}
+
+function freshnessScore(freshness, date, now, { officialDoc, authoritative }) {
+  if (!freshness) {
+    if (date) return { score: 0.6, reason: `date ${date} kept as context` };
+    if (officialDoc && authoritative) {
+      return { score: 0.7, reason: "authoritative doc date unknown (not penalized)" };
+    }
+    return { score: 0.5, reason: "date unknown" };
+  }
+
+  const maxAgeDays = freshness.max_age_days;
+  if (!date) {
+    if (officialDoc && authoritative) {
+      return { score: 0.65, reason: `authoritative doc date unknown (preferred for official query)` };
+    }
+    return { score: 0.1, reason: `date unknown for max_age_days=${maxAgeDays}` };
+  }
+
+  const ageDays = Math.max(0, (now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY_MS);
+  if (ageDays <= maxAgeDays) {
+    return {
+      score: 1 - 0.3 * (ageDays / maxAgeDays),
+      reason: `date ${date} within max_age_days=${maxAgeDays}`,
+    };
+  }
+  return {
+    score: Math.max(0, 0.3 * (1 - (ageDays - maxAgeDays) / maxAgeDays)),
+    reason: `date ${date} older than max_age_days=${maxAgeDays}`,
+  };
 }
 
 function compareRanked(a, b) {
@@ -125,40 +197,29 @@ function relevanceScore(item, index, total, terms) {
     score,
     reason:
       terms.length === 0
-        ? `relevance position ${index + 1} of ${total}`
-        : `relevance position ${index + 1} of ${total}; matched ${hits.length} of ${terms.length} query terms`,
+        ? `position ${index + 1} of ${total}`
+        : `position ${index + 1} of ${total}, matched ${hits.length}/${terms.length} terms`,
   };
 }
 
 function credibilityScore(parsed) {
   const host = parsed.hostname.toLowerCase();
   if (HIGH_TRUST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-    return { score: 0.95, reason: `source credibility: ${host} is a public-interest domain` };
+    return { score: 0.95, authoritative: true, reason: `${host} is a public-interest domain` };
+  }
+  if (AUTHORITATIVE_DOC_HOSTS.some((known) => host === known || host.endsWith(`.${known}`))) {
+    return { score: 0.92, authoritative: true, reason: `${host} is authoritative documentation` };
+  }
+  if (AUTHORITATIVE_SUBDOMAINS.some((prefix) => host.startsWith(prefix))) {
+    return { score: 0.85, authoritative: true, reason: `${host} looks like official documentation` };
   }
   if (KNOWN_REFERENCE_HOSTS.some((known) => host === known || host.endsWith(`.${known}`))) {
-    return { score: 0.8, reason: `source credibility: ${host} is a known reference host` };
-  }
-  if (host.startsWith("docs.")) {
-    return { score: 0.7, reason: `source credibility: ${host} looks like documentation` };
+    return { score: 0.8, authoritative: false, reason: `${host} is a known reference host` };
   }
   if (parsed.protocol === "https:") {
-    return { score: 0.55, reason: `source credibility: ${host} uses https` };
+    return { score: 0.55, authoritative: false, reason: `${host} uses https` };
   }
-  return { score: 0.25, reason: `source credibility: ${host} uses http` };
-}
-
-function calendarDate(pageAge) {
-  if (typeof pageAge !== "string") return null;
-  const match = pageAge.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s]\d{2}:\d{2}:\d{2})?/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
-    return null;
-  }
-  return `${match[1]}-${match[2]}-${match[3]}`;
+  return { score: 0.25, authoritative: false, reason: `${host} uses http` };
 }
 
 function httpUrl(value) {
@@ -176,6 +237,12 @@ function cleanTitle(title, fallback) {
   if (typeof title !== "string") return fallback;
   const cleaned = title.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
   return cleaned.slice(0, 300) || fallback;
+}
+
+function capText(value, max) {
+  const cleaned = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (cleaned.length <= max) return cleaned;
+  return `${cleaned.slice(0, max - 1).trimEnd()}…`;
 }
 
 function round(value) {

@@ -38,11 +38,12 @@ test("inspect and open a local webpage fixture", async (t) => {
   const pageUrl = `${fixture.url}/guide`;
   const inspected = await post(app.url, "/inspect", { url: pageUrl, query: "widget package" });
   assert.equal(inspected.status, 200);
-  assert.equal(inspected.json.url, pageUrl);
-  assert.equal(inspected.json.title, "Widget API");
-  assert.equal(inspected.json.text, undefined);
-  assert.ok(inspected.json.warnings.some((warning) => /untrusted/i.test(warning)));
+  assert.deepEqual(Object.keys(inspected.json).sort(), ["outline", "warnings"]);
+  assert.ok(
+    inspected.json.warnings.some((warning) => warning.code === "injection" && /untrusted/i.test(warning.detail)),
+  );
   assert.equal(JSON.stringify(inspected.json).includes("super-secret-marker"), false);
+  assert.equal(JSON.stringify(inspected.json).includes("Add the widget package"), false);
 
   const again = await post(app.url, "/inspect", { url: pageUrl, query: "widget package" });
   assert.deepEqual(
@@ -51,41 +52,46 @@ test("inspect and open a local webpage fixture", async (t) => {
   );
 
   for (const slice of inspected.json.outline) {
+    assert.deepEqual(Object.keys(slice).sort(), ["kind", "slice_id", "title", "tokens"]);
     assert.equal(typeof slice.slice_id, "string");
-    assert.ok(slice.preview.length <= 140);
-    assert.equal(slice.text, undefined);
+    assert.ok(["section", "table", "chart"].includes(slice.kind));
+    assert.ok(Number.isInteger(slice.tokens) && slice.tokens >= 0);
   }
 
   const install = inspected.json.outline.find((slice) => slice.slice_id === "install");
-  const code = inspected.json.outline.find((slice) => slice.kind === "code");
+  const code = inspected.json.outline.find((slice) => slice.slice_id === "install-code");
   const table = inspected.json.outline.find((slice) => slice.kind === "table");
   assert.ok(install);
-  assert.equal(code.slice_id, "install-code");
+  assert.equal(inspected.json.outline[0].slice_id, "install");
+  assert.equal(code.kind, "section");
   assert.equal(table.slice_id, "limits-table");
-  assert.ok(install.relevance > 0);
 
   const opened = await post(app.url, "/open", { url: pageUrl, slice_id: install.slice_id });
   assert.equal(opened.status, 200);
-  assert.equal(opened.json.source_url, pageUrl);
+  assert.deepEqual(Object.keys(opened.json).sort(), ["content", "date", "kind", "slice_id", "warnings"]);
   assert.equal(opened.json.slice_id, "install");
-  assert.match(opened.json.text, /widget package/);
-  assert.match(opened.json.text, /npm install widget-kit/);
-  assert.doesNotMatch(opened.json.text, /billing invoices/);
-  assert.doesNotMatch(opened.json.text, /super-secret-marker/);
+  assert.equal(opened.json.kind, "section");
+  assert.equal(opened.json.date, null);
+  assert.match(opened.json.content, /widget package/);
+  assert.match(opened.json.content, /npm install widget-kit/);
+  assert.doesNotMatch(opened.json.content, /billing invoices/);
+  assert.doesNotMatch(opened.json.content, /super-secret-marker/);
 
   const openedCode = await post(app.url, "/open", { url: pageUrl, slice_id: code.slice_id });
-  assert.equal(openedCode.json.source_url, pageUrl);
-  assert.match(openedCode.json.text, /npm install widget-kit/);
-  assert.doesNotMatch(openedCode.json.text, /widget package/);
-  assert.doesNotMatch(openedCode.json.text, /billing invoices/);
+  assert.equal(openedCode.json.kind, "section");
+  assert.match(openedCode.json.content, /npm install widget-kit/);
+  assert.doesNotMatch(openedCode.json.content, /widget package/);
+  assert.doesNotMatch(openedCode.json.content, /billing invoices/);
 
   const openedTable = await post(app.url, "/open", { url: pageUrl, slice_id: table.slice_id });
-  assert.match(openedTable.json.text, /Plan \| Calls/);
-  assert.match(openedTable.json.text, /Free \| 100/);
-  assert.doesNotMatch(openedTable.json.text, /npm install widget-kit/);
+  assert.equal(openedTable.json.kind, "table");
+  assert.match(openedTable.json.content, /Plan \| Calls/);
+  assert.match(openedTable.json.content, /Free \| 100/);
+  assert.doesNotMatch(openedTable.json.content, /npm install widget-kit/);
 
   const missingSlice = await post(app.url, "/open", { url: pageUrl, slice_id: "does-not-exist" });
   assert.equal(missingSlice.status, 404);
+  assert.deepEqual(missingSlice.json, { error: { code: "not_found", message: "slice_id not found" } });
 });
 
 test("webpage failures stay explicit", async (t) => {
@@ -100,26 +106,31 @@ test("webpage failures stay explicit", async (t) => {
 
   const timedOut = await post(app.url, "/inspect", { url: `${fixture.url}/slow`, query: "install" });
   assert.equal(timedOut.status, 504);
-  assert.match(timedOut.json.error, /timed out/i);
+  assert.equal(timedOut.json.error.code, "internal");
+  assert.match(timedOut.json.error.message, /timed out/i);
 
   const unavailable = await post(app.url, "/open", {
     url: `${closed.url}/guide`,
     slice_id: "install",
   });
   assert.equal(unavailable.status, 502);
-  assert.match(unavailable.json.error, /unavailable/i);
+  assert.equal(unavailable.json.error.code, "internal");
+  assert.match(unavailable.json.error.message, /unavailable/i);
 
   const missingPage = await post(app.url, "/inspect", { url: `${fixture.url}/missing`, query: "install" });
   assert.equal(missingPage.status, 502);
-  assert.match(missingPage.json.error, /returned 404/);
+  assert.equal(missingPage.json.error.code, "not_found");
+  assert.match(missingPage.json.error.message, /returned 404/);
 
   const notHtml = await post(app.url, "/inspect", { url: `${fixture.url}/plain`, query: "install" });
   assert.equal(notHtml.status, 415);
-  assert.match(notHtml.json.error, /not HTML/);
+  assert.equal(notHtml.json.error.code, "unsupported");
+  assert.match(notHtml.json.error.message, /not HTML/);
 
   const tooLarge = await post(app.url, "/inspect", { url: `${fixture.url}/too-large`, query: "install" });
   assert.equal(tooLarge.status, 413);
-  assert.equal(tooLarge.json.error, "page exceeded size limit");
+  assert.equal(tooLarge.json.error.code, "unsupported");
+  assert.equal(tooLarge.json.error.message, "page exceeded size limit");
 });
 
 test("inspect and open a large documentation page fixture", async (t) => {
@@ -136,16 +147,21 @@ test("inspect and open a large documentation page fixture", async (t) => {
     query: "quantum needle rotation",
   });
   assert.equal(inspected.status, 200);
-  assert.equal(inspected.json.url, pageUrl);
+  assert.deepEqual(Object.keys(inspected.json).sort(), ["outline", "warnings"]);
   assert.equal(inspected.json.outline.length, 200);
   assert.equal(inspected.json.outline[0].slice_id, "section-235");
-  assert.equal(inspected.json.outline[0].relevance, 1);
-  assert.ok(inspected.json.warnings.some((warning) => /limited to 200 of 241 slices/i.test(warning)));
+  assert.ok(Buffer.byteLength(JSON.stringify(inspected.json), "utf8") <= 64 * 1024);
+  assert.ok(
+    inspected.json.warnings.some(
+      (warning) => warning.code === "partial" && /limited to 200 of 241 slices/i.test(warning.detail),
+    ),
+  );
 
   for (const slice of inspected.json.outline) {
-    assert.equal(typeof slice.slice_id, "string");
-    assert.ok(slice.preview.length <= 140);
-    assert.equal(slice.text, undefined);
+    assert.deepEqual(Object.keys(slice).sort(), ["kind", "slice_id", "title", "tokens"]);
+    assert.ok(slice.slice_id.length >= 1 && slice.slice_id.length <= 200);
+    assert.ok(["section", "table", "chart"].includes(slice.kind));
+    assert.ok(Number.isInteger(slice.tokens) && slice.tokens >= 0);
   }
 
   const again = await post(app.url, "/inspect", {
@@ -160,9 +176,10 @@ test("inspect and open a large documentation page fixture", async (t) => {
   const opened = await post(app.url, "/open", { url: pageUrl, slice_id: "section-235" });
   assert.equal(opened.status, 200);
   assert.equal(opened.json.slice_id, "section-235");
-  assert.equal(opened.json.source_url, pageUrl);
-  assert.match(opened.json.text, /quantum needle rotation/i);
-  assert.doesNotMatch(opened.json.text, /Boilerplate documentation entry 1\./);
+  assert.equal(opened.json.kind, "section");
+  assert.equal(opened.json.date, null);
+  assert.match(opened.json.content, /quantum needle rotation/i);
+  assert.doesNotMatch(opened.json.content, /Boilerplate documentation entry 1\./);
 });
 
 const LARGE_FILLER = "Boilerplate documentation text for reference coverage. ".repeat(110);

@@ -9,63 +9,69 @@ test("find, inspect, and open the matching section", async (t) => {
   const found = await post(base.url, "/find", {
     query: "rotate the refresh token",
     role: "backend",
-    freshness: "any",
+    freshness: null,
   });
   assert.equal(found.status, 200);
   assert.ok(found.json.results.length >= 1);
   const top = found.json.results[0];
+  assert.deepEqual(Object.keys(top).sort(), ["date", "title", "trust", "url", "why"]);
   assert.equal(top.url, "doc://auth-guide");
   assert.equal(top.title, "Authentication Guide");
   assert.equal(top.date, "2024-03-12");
   assert.equal(typeof top.trust, "number");
   assert.ok(top.trust > 0 && top.trust <= 1);
-  assert.ok(top.reasons.length >= 1);
+  assert.equal(typeof top.why, "string");
+  assert.ok(top.why.length > 0 && top.why.length <= 300);
 
   const inspected = await post(base.url, "/inspect", {
     url: top.url,
     query: "rotate the refresh token",
   });
   assert.equal(inspected.status, 200);
+  assert.deepEqual(Object.keys(inspected.json).sort(), ["outline", "warnings"]);
   assert.ok(inspected.json.outline.length >= 3);
   for (const slice of inspected.json.outline) {
+    assert.deepEqual(Object.keys(slice).sort(), ["kind", "slice_id", "title", "tokens"]);
     assert.equal(typeof slice.slice_id, "string");
-    assert.ok(slice.slice_id.length > 0);
-    assert.ok(slice.preview.length <= 140);
-    assert.equal(slice.text, undefined);
+    assert.ok(slice.slice_id.length >= 1 && slice.slice_id.length <= 200);
+    assert.ok(["section", "table", "chart"].includes(slice.kind));
+    assert.equal(typeof slice.title, "string");
+    assert.ok(Number.isInteger(slice.tokens) && slice.tokens >= 0);
   }
-  assert.ok(inspected.json.warnings.some((warning) => warning.includes("2024-03-12")));
-  const tokenRefresh = inspected.json.outline.find((slice) => slice.slice_id === "token-refresh");
-  assert.ok(tokenRefresh);
-  assert.ok(tokenRefresh.relevance > 0);
+  assert.equal(inspected.json.outline[0].slice_id, "token-refresh");
+  assert.ok(
+    inspected.json.warnings.some((warning) => warning.code === "outdated" && warning.detail.includes("2024-03-12")),
+  );
 
   const opened = await post(base.url, "/open", {
     url: top.url,
-    slice_id: tokenRefresh.slice_id,
+    slice_id: "token-refresh",
   });
   assert.equal(opened.status, 200);
+  assert.deepEqual(Object.keys(opened.json).sort(), ["content", "date", "kind", "slice_id", "warnings"]);
   assert.equal(opened.json.slice_id, "token-refresh");
-  assert.equal(opened.json.heading, "Token refresh");
-  assert.equal(opened.json.source_url, top.url);
-  assert.match(opened.json.text, /Rotate the refresh token/);
-  assert.doesNotMatch(opened.json.text, /Revoke every session/);
-  assert.doesNotMatch(opened.json.text, /short-lived access token/);
+  assert.equal(opened.json.kind, "section");
+  assert.equal(opened.json.date, "2024-03-12");
+  assert.match(opened.json.content, /Rotate the refresh token/);
+  assert.doesNotMatch(opened.json.content, /Revoke every session/);
+  assert.doesNotMatch(opened.json.content, /short-lived access token/);
 });
 
-test("freshness recent ranks the newer handbook first", async (t) => {
+test("freshness max_age_days ranks the newer handbook first", async (t) => {
   const base = await listen(createApp(undefined, { apiKey: "" }));
   t.after(base.close);
 
   const found = await post(base.url, "/find", {
     query: "handbook",
     role: "backend",
-    freshness: "recent",
+    freshness: { max_age_days: 90 },
   });
   assert.equal(found.status, 200);
   assert.equal(found.json.results.length, 2);
   assert.equal(found.json.results[0].url, "doc://cache-guide");
   assert.equal(found.json.results[0].date, "2026-11-02");
   assert.ok(found.json.results[0].trust >= found.json.results[1].trust);
-  assert.ok(found.json.results[0].reasons.some((reason) => reason.includes("2026-11-02")));
+  assert.ok(found.json.results[0].why.includes("2026-11-02"));
 });
 
 async function listen(app) {

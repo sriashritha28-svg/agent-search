@@ -56,28 +56,31 @@ test("find ranks mocked You.com results without calling the network", async (t) 
   const recentResults = await post(base.url, "/find", {
     query: "quantum lattice",
     role: "backend",
-    freshness: "recent",
+    freshness: { max_age_days: 30 },
   });
   assert.equal(recentResults.status, 200);
   assert.deepEqual(
     recentResults.json.results.map((result) => result.url),
     ["http://blog.example.com/new", "https://csrc.nist.gov/pubs/old", "https://example.com/rumor"],
   );
-  const newest = recentResults.json.results[0];
-  assert.equal(newest.date, recent);
-  assert.equal(typeof newest.trust, "number");
-  assert.equal(newest.reasons.length, 3);
-  const undated = recentResults.json.results[2];
-  assert.equal(undated.date, undefined);
+  for (const result of recentResults.json.results) {
+    assert.deepEqual(Object.keys(result).sort(), ["date", "title", "trust", "url", "why"]);
+    assert.equal(typeof result.trust, "number");
+    assert.ok(result.trust >= 0 && result.trust <= 1);
+    assert.equal(typeof result.why, "string");
+    assert.ok(result.why.length <= 300);
+  }
+  assert.equal(recentResults.json.results[0].date, recent);
+  assert.equal(recentResults.json.results[2].date, null);
   assert.equal(JSON.stringify(recentResults.json).includes(TEST_KEY), false);
 
-  const stableResults = await post(base.url, "/find", {
+  const unfilteredResults = await post(base.url, "/find", {
     query: "quantum lattice",
-    role: "backend",
-    freshness: "stable",
+    role: null,
+    freshness: null,
   });
-  assert.equal(stableResults.json.results[0].url, "https://csrc.nist.gov/pubs/old");
-  assert.equal(stableResults.json.results[0].date, "2015-06-01");
+  assert.equal(unfilteredResults.json.results[0].url, "https://csrc.nist.gov/pubs/old");
+  assert.equal(unfilteredResults.json.results[0].date, "2015-06-01");
 
   assert.equal(calls.length, 2);
   for (const call of calls) {
@@ -110,10 +113,12 @@ test("find reports You.com failures and reads the key from the environment", asy
   const rejected = await post(unauthorized.url, "/find", {
     query: "quantum lattice",
     role: "backend",
-    freshness: "any",
+    freshness: null,
   });
   assert.equal(rejected.status, 502);
-  assert.equal(rejected.json.error, "web search rejected the API key");
+  assert.deepEqual(rejected.json, {
+    error: { code: "blocked", message: "web search rejected the API key" },
+  });
   assert.equal(seenKey, "env-test-key");
   assert.equal(JSON.stringify(rejected.json).includes("env-test-key"), false);
 
@@ -135,10 +140,12 @@ test("find reports You.com failures and reads the key from the environment", asy
   const timeout = await post(timedOut.url, "/find", {
     query: "quantum lattice",
     role: "backend",
-    freshness: "any",
+    freshness: null,
   });
   assert.equal(timeout.status, 504);
-  assert.equal(timeout.json.error, "web search timed out");
+  assert.deepEqual(timeout.json, {
+    error: { code: "internal", message: "web search timed out" },
+  });
 
   const broken = await listen(
     createApp(undefined, {
@@ -150,10 +157,12 @@ test("find reports You.com failures and reads the key from the environment", asy
   const invalid = await post(broken.url, "/find", {
     query: "quantum lattice",
     role: "backend",
-    freshness: "any",
+    freshness: null,
   });
   assert.equal(invalid.status, 502);
-  assert.equal(invalid.json.error, "web search returned no results list");
+  assert.deepEqual(invalid.json, {
+    error: { code: "internal", message: "web search returned no results list" },
+  });
 });
 
 function jsonResponse(payload) {
