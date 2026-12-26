@@ -4,18 +4,19 @@ const REDIRECT = new Set([301, 302, 303, 307, 308]);
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
-export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES, cookie = null, cookieOrigin = null } = {}) {
+export async function fetchHtml(rawUrl, { fetchTimeoutMs = 12000, maxBytes = MAX_HTML_BYTES, maxPdfBytes = MAX_PDF_BYTES, cookie = null, cookieOrigin = null, pageFetch = fetch } = {}) {
   const start = parseHttpUrl(rawUrl);
   const signal = AbortSignal.timeout(fetchTimeoutMs);
   let current = start;
 
   try {
     for (let redirects = 0; ; redirects += 1) {
-      const response = await fetch(current, {
+      const response = await pageFetch(current, {
         redirect: "manual",
         signal,
         headers: {
           accept: "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,*/*;q=0.1",
+          "user-agent": "AgentSearch/0.1",
           ...(cookie && cookieOrigin && new URL(current).origin === cookieOrigin ? {cookie} : {}),
         },
       });

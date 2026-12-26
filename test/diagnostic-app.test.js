@@ -1,0 +1,20 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import express from "express";
+import {createDiagnosticApp} from "../scripts/diagnostic-app.js";
+test("diagnostics leave the contract response unchanged and never retain credentials, query or URLs",async t=>{
+ const engine=express();
+ const result={results:[{url:"https://site-private-secret.sites.hack.produck.dev/private/path?key=secret-value",title:"secret-title",date:null,trust:.9,why:"secret-evidence"}]};
+ engine.post("/find",(_req,res)=>res.json(result));
+ const records=[];
+ const server=createDiagnosticApp(x=>records.push(x),{engine}).listen(0,"127.0.0.1");
+ await once(server,"listening");t.after(()=>server.close());
+ const response=await fetch(`http://127.0.0.1:${server.address().port}/find`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query:"secret-query",account:{username:"secret-user",password:"secret-password"},source:{search_url:"https://site-private-secret.sites.hack.produck.dev/search?k=secret-key"}})});
+ assert.deepEqual(await response.json(),result);
+ assert.equal(records[0].status,200);
+ assert.equal(records[0].target,"benchmark");
+ assert.equal(records[0].first,"benchmark");
+ assert.equal(records[0].count,1);
+ assert.doesNotMatch(JSON.stringify(records),/secret|https:/);
+});

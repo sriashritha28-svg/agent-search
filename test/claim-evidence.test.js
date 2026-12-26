@@ -45,3 +45,15 @@ test("an introductory opening date beats a references section with misleading da
  assert.ok(page.sections.some(s=>s.heading==="References"));
  assert.equal(openSlice(page,inspectPage(page,"Harbor Museum references").outline[0].slice_id).content.includes("preview"),true);
 });
+
+test("claim retrieval focuses on the quoted proposition and the actual decision",()=>{
+ const filler=Array.from({length:27},(_,i)=>`The court discusses procedural filing ${i} and administrative history.`).join(" ");
+ const page={title:"Fictional court decision",sections:[
+  {slice_id:"headnote",heading:"Syllabus",kind:"section",text:"A party argues the permit is legally valid without a signed approval."},
+  {slice_id:"holding",heading:"Opinion of the court",kind:"section",text:filler+" We hold that a permit without signed approval is invalid. "+filler}
+ ]};
+ const query='A brief cites this case for the claim: "The permit is valid without signed approval." Give the exact sentence in the majority opinion.';
+ const top=inspectPage(page,query).outline[0];
+ assert.match(top.slice_id,/^holding/);
+ assert.match(openSlice(page,top.slice_id).content,/We hold that a permit without signed approval is invalid\./);
+});

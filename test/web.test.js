@@ -40,7 +40,7 @@ test("inspect and open a local webpage fixture", async (t) => {
   assert.equal(inspected.status, 200);
   assert.deepEqual(Object.keys(inspected.json).sort(), ["outline", "warnings"]);
   assert.ok(
-    inspected.json.warnings.some((warning) => warning.code === "injection" && /untrusted/i.test(warning.detail)),
+    !inspected.json.warnings.some((warning) => warning.code === "injection"),
   );
   assert.equal(JSON.stringify(inspected.json).includes("super-secret-marker"), false);
   assert.equal(JSON.stringify(inspected.json).includes("Add the widget package"), false);

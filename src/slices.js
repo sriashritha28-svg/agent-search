@@ -1,4 +1,5 @@
 import { calendarDate, tokenize } from "./rank.js";
+import {containsInjection,isInjectionResearch} from "./page-injection.js";
 import { evidenceContext, coverage, termSet, bestPassage } from "./evidence-ranking.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -37,7 +38,7 @@ export function inspectPage(page, query, now = new Date()) {
         title: normalizeTitle(focus.title, focus.id),
         tokens: estimateTokens(focus.content),
       },
-    }, base];
+    }, context.claim ? {...base,relevance:base.relevance-1.25}:base];
   });
 
   scored.sort((a, b) => b.relevance - a.relevance || a.index - b.index);
@@ -75,8 +76,8 @@ function scoreSection(section, terms, phrase, context) {
   if (!terms.length) return { relevance: 0, matches: false };
   const heading = searchable(section.heading);
   const body = searchable(section.text);
-  const headingTerms = termSet(section.heading || "");
-  const bodyTerms = termSet(section.text || "");
+  const headingTerms = termSet(section.heading || "",context);
+  const bodyTerms = termSet(section.text || "",context);
   const headingCoverage = coverage(headingTerms, context);
   const bodyCoverage = coverage(bodyTerms, context);
   const combinedCoverage = coverage(new Set([...headingTerms, ...bodyTerms]), context);
@@ -85,10 +86,16 @@ function scoreSection(section, terms, phrase, context) {
   const phraseIn = (value) => phrase && (" " + value + " ").includes(" " + phrase + " ");
   const size = estimateTokens(section.text);
   let relevance = 4 * combinedCoverage + 2.5 * headingCoverage + 2.5 * bodyCoverage;
-  const passage = context.terms.length >= (context.temporal ? 2 : 4) && bodyCoverage >= .25 && size > 45 && section.kind !== "table" && section.kind !== "code"
+  const passage = context.terms.length >= (context.temporal || context.claim ? 2 : 4) && bodyCoverage >= .25 && size > 45 && section.kind !== "table" && section.kind !== "code"
     ? bestPassage(section.text, context) : null;
-  if (passage) relevance += Math.min(2.2, passage.score * .55);
-  if (phraseIn(heading)) relevance += 2;
+  if (context.claim) {
+    // A localized proposition/holding outranks scattered topic words in a
+    // long page. Retain a smaller fallback bonus for the whole section.
+    relevance=1.7*combinedCoverage+.65*headingCoverage+1.0*bodyCoverage;
+    if(passage)relevance+=2.4*passage.score;
+    if(section.kind==="table")relevance-=1.5;
+  } else if (passage) relevance += Math.min(2.2, passage.score * .55);
+  if (phraseIn(heading)) relevance += context.claim?.length ? .2 : 2;
   if (phraseIn(body)) relevance += 1;
   if (heading === phrase) relevance += 1;
   if (size) relevance += 0.5 / (1 + size / 150);
@@ -97,6 +104,9 @@ function scoreSection(section, terms, phrase, context) {
   const bibliography = /^(references|bibliography|citations|footnotes|endnotes|external links|further reading|sources|see also)( |$)/i;
   if ((bibliography.test(heading) || section.context?.some(label=>bibliography.test(searchable(label)))) &&
       !/\b(references|bibliography|citations|footnotes|endnotes|external links|further reading|sources|see also)\b/i.test(phrase)) relevance -= 8;
+  if(context.claim && /\b(?:majority|opinion|court)\b/i.test(phrase) &&
+    !/\b(?:dissent|concurrence|concurring)\b/i.test(phrase) &&
+    /\b(?:syllabus|headnote|dissent|dissenting|concurrence|concurring)\b/i.test([heading,...(section.context||[])].join(" ")))relevance-=4;
   if (Array.isArray(section.context) && section.context.some(label=>/rejected alternatives|discarded proposals/i.test(label)) && !/\b(reject|rejected|alternative|alternatives|discarded)\b/i.test(phrase)) relevance -= 1.1;
   if (section.kind === "table" && bodyHits > 0 && /\b(table|rate|rates|price|prices|percent|percentage|data|statistics|comparison|amount|cost|fee|fees|year)\b/i.test(phrase)) {
     relevance += 0.65;
@@ -104,6 +114,7 @@ function scoreSection(section, terms, phrase, context) {
   // A query about a measured value should surface the row that contains the
   // matching label AND the numerical evidence, rather than surrounding prose.
   relevance += numericRowEvidence(section, terms, phrase);
+  if((section.injectionRisk||containsInjection(section.text))&&!isInjectionResearch(context.raw))relevance-=8;
   // Prefer the original section on equal evidence; a later part can still win
   // when it contains the requested terms that the first part lacks.
   if (/-part-\d+$/.test(section.slice_id || "")) relevance -= 0.5;
@@ -111,8 +122,8 @@ function scoreSection(section, terms, phrase, context) {
 }
 
 function focusedPassage(section, id, passage, context) {
-  if (!passage || context.terms.length < (context.temporal ? 2 : 4) || passage.matched.length < 2 || passage.coverage < .32) return null;
-  if (section.kind === "table" || section.kind === "code" || String(section.text).length < (context.temporal ? 400 : 900)) return null;
+  if (!passage || context.terms.length < (context.temporal || context.claim ? 2 : 4) || passage.matched.length < 2 || passage.coverage < .32) return null;
+  if (section.kind === "table" || section.kind === "code" || String(section.text).length < (context.temporal || context.claim ? 400 : 900)) return null;
   const focusId = `${id}~text~${passage.start}-${passage.end}`;
   if (focusId.length > MAX_SLICE_ID_LENGTH) return null;
   const content = renderPassage(section, passage.start, passage.end);
@@ -300,7 +311,9 @@ export function makeWarning(code, detail) {
 function collectPageWarnings(page, now) {
   const warnings = (page.warnings ?? []).map(normalizeWarning);
   const date = calendarDate(page.date);
-  if (date) {
+  // The old local demo corpus deliberately includes dated handbook versions.
+  // For public historical sources age is context, not proof of obsolescence.
+  if (date && String(page.url || "").startsWith("doc:")) {
     const ageDays = (now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY_MS;
     if (ageDays > 365) {
       warnings.push(makeWarning("outdated", `Document dated ${date} is more than a year old.`));

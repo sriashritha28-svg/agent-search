@@ -16,12 +16,16 @@ export function keyTerms(value) {
 }
 function words(value) { return tokenize(value).map(stem); }
 export function evidenceContext(page, query) {
-  const all=keyTerms(query);
-  const terms=all.length?all:[...new Set(words(query))];
+  const claimMatch=String(query).match(/\b(?:claim|assertion|statement)\s*[:–—]?\s*["“]([^"”]{12,500})["”]/i);
+  const claim=claimMatch?.[1]||(/\b(?:majority opinion|exact sentence|court.s holding|claim verification|supported or contradicted)\b/i.test(query)?String(query):null);
+  const all=keyTerms(claim||query);
+  const polarity=new Set(["not","no","never","cannot","must","allow","requir","without","majority","opinion","exact","sentence","filing","brief","cite","support","contradict","court","hold"]);
+  const canonical=word=>claim?claimTerm(word):word;
+  const terms=all.length?[...new Set(all.filter(word=>!claim||!polarity.has(word)).map(canonical))]:[...new Set(words(query).map(canonical))];
   const count=new Map(terms.map(term=>[term,0]));
-  const titleTerms=new Set(words(page.title));
+  const titleTerms=new Set(words(page.title).map(canonical));
   for(const section of page.sections){
-    const present=new Set(words((section.heading||"")+" "+(section.text||"")));
+    const present=new Set(words((section.heading||"")+" "+(section.text||"")).map(canonical));
     for(const term of terms)if(present.has(term))count.set(term,count.get(term)+1);
   }
   const weights=new Map(terms.map(term=>{
@@ -31,15 +35,25 @@ export function evidenceContext(page, query) {
   const total=[...weights.values()].reduce((a,b)=>a+b,0)||1;
   const quoted=[...String(query).matchAll(/["“]([^"”]{4,180})["”]/g)].map(m=>words(m[1]).join(" "));
   const temporal=/\b(?:when|what (?:date|year)|which (?:date|year)|on what date)\b/i.test(query);
-  return {terms,weights,total,quoted,raw:String(query),temporal,dated:!!page.date};
+  return {terms,weights,total,quoted,raw:String(query),temporal,dated:!!page.date,claim};
 }
-export function termSet(value){ return new Set(words(value)); }
+function claimTerm(word){
+  // Map lexical opposites to the same retrieval topic, never to the same
+  // truth value. The original text remains unchanged in the open response.
+  const opposites={
+    unequal:"equal",inequality:"equal",equality:"equal",ineffective:"effective",
+    unconstitutional:"constitutional",illegal:"legal",invalid:"valid",
+    impossible:"possible",unauthoriz:"authoriz",disallow:"allow",segregat:"separat",segregation:"separat"
+  };
+  return opposites[word]||word;
+}
+export function termSet(value,context){ return new Set(words(value).map(word=>context?.claim?claimTerm(word):word)); }
 export function coverage(set,context){
   let total=0;for(const t of context.terms)if(set.has(t))total+=context.weights.get(t)||0;
   return total/context.total;
 }
 function passageScore(text,context){
-  const tokens=words(text), set=new Set(tokens);
+  const tokens=words(text).map(word=>context.claim?claimTerm(word):word), set=new Set(tokens);
   const match=context.terms.filter(term=>set.has(term));
   const cov=coverage(set,context);
   if(!match.length)return {score:0,coverage:0,matched:[]};
@@ -61,7 +75,9 @@ function passageScore(text,context){
   // Date questions prefer a dated statement near the requested action, not
   // an unrelated year found elsewhere in a long article.
   const dateSignal=context.temporal&&match.length>=2?temporalSignal(text,context):0;
-  const score=3.0*cov+1.15*proximity+1.15*quote+dateSignal+0.18/(1+text.length/400);
+  const holding=context.claim&&match.length>=2&&/\b(?:we (?:hold|conclude|decide|determine|reject)|the court holds|we therefore hold|we have held|it is our conclusion)\b/i.test(text);
+  const decisionSignal=holding?2.1:context.claim&&cov>=.35&&/\b(?:cannot|must|shall|not|never|no right|unconstitutional|unequal|invalid)\b/i.test(text)?0.45:0;
+  const score=3.0*cov+1.15*proximity+(context.claim?.length?0.3:1.15)*quote+dateSignal+decisionSignal+0.18/(1+text.length/400);
   return {score,coverage:cov,matched:match};
 }
 function temporalSignal(text,context){
@@ -78,12 +94,12 @@ function temporalSignal(text,context){
   return best;
 }
 export function bestPassage(text,context){
-  if(typeof text!=="string" || !text.trim() || context.terms.length<(context.temporal?2:3))return null;
+  if(typeof text!=="string" || !text.trim() || context.terms.length<(context.temporal||context.claim?2:3))return null;
   // PDF text extraction wraps paragraphs mid-sentence. Replace line breaks
   // only for segmentation, preserving exactly the original character offsets.
   const segmentationText=text.replace(/\r?\n/g, match=>" ".repeat(match.length));
   let units;
-  if(context.temporal){
+  if(context.temporal||context.claim){
     // Blank lines delimit paragraphs/tables; ordinary PDF line wraps do not.
     // Treat a following paragraph as independently addressable rather than
     // dragging an entire infobox into the evidence window.
@@ -107,9 +123,9 @@ export function bestPassage(text,context){
       const next=units[j].index+units[j].segment.length;
       if(next-start>1050)break;
       end=next;
-      if(context.temporal)consider(start,end);
+      if(context.temporal||context.claim)consider(start,end);
     }
-    if(end>start&&!context.temporal)consider(start,end);
+    if(end>start&&!context.temporal&&!context.claim)consider(start,end);
   }
   function consider(start,end){
     const content=text.slice(start,end);

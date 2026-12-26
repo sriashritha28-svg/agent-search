@@ -30,3 +30,53 @@ test("undated authoritative documentation remains preferable to vague recent pos
   ], {query: "Node readFile official documentation", freshness: {max_age_days: 30}}, new Date("2026-12-26T00:00:00Z"));
   assert.equal(result[0].url, "https://nodejs.org/api/fs.html");
 });
+
+test("cross-functional service queries favor distinct first-party evidence by role",()=>{
+ const hits=[
+  {url:"https://unrelated.test/service",title:"Acme Cloud Function plans, costs and security",description:"General overview for all teams"},
+  {url:"https://docs.acme.test/functions/pricing",title:"Acme Cloud Functions pricing",description:"Billing cost charges free requests allowance"},
+  {url:"https://docs.acme.test/functions/limits",title:"Acme Cloud Functions limits and quotas",description:"Memory CPU runtime and configuration"},
+  {url:"https://docs.acme.test/functions/isolation",title:"Acme Cloud Functions security isolation",description:"Sandbox encryption patches keys authentication"}
+ ];
+ for(const [role,expected] of [["finance","pricing"],["engineering","limits"],["security","isolation"]]){
+  const result=rankWebResults(hits,{query:"Acme Cloud Functions launch review",role});
+  assert.match(result[0].url,new RegExp(expected+"$"));
+ }
+});
+
+test("recency intent is inferred from question dates even without a freshness field",()=>{
+ const items=[
+   {url:"https://example.test/v5",title:"Acme newest stable release 5.0.0",date:"2026-10-01"},
+   {url:"https://example.test/v4-2",title:"Acme stable release 4.2.7",date:"2025-10-01"},
+   {url:"https://example.test/v4",title:"Acme stable release 4.2.0",date:"2025-06-01"}
+ ];
+ const result=rankWebResults(items,{query:"As of December 31, 2025, what was the newest initial stable release of Acme?",freshness:null},new Date("2026-12-26"));
+ assert.equal(result[0].url,"https://example.test/v4");
+ assert.ok(result.find(x=>x.url.endsWith("/v5")).why.includes("after"));
+});
+
+test("branded role searches prefer canonical docs above mirrors and independent guides",()=>{
+ const query="Azure Functions production launch review";
+ const hits=[
+  {url:"https://third-party.example/azure-functions-security",title:"Azure Functions Security Guide",description:"Security isolation sandbox encryption access controls keys"},
+  {url:"https://docs.azure.cn/en-us/azure-resource-manager/limits",title:"Azure limits quotas constraints",description:"Engineering memory CPU limits"},
+  {url:"https://learn.microsoft.com/en-us/azure/azure-functions/security",title:"Security in Azure Functions",description:"Secure serverless functions with network isolation and managed identity"},
+  {url:"https://learn.microsoft.com/en-us/azure/azure-functions/limits",title:"Azure Functions service limits",description:"Memory CPU quotas for runtime"}
+ ];
+ for(const role of ["engineering","security"]){
+  const ranked=rankWebResults(hits,{query,role});
+  assert.match(ranked[0].url,/learn.microsoft.com/);
+  assert.match(ranked[0].url,role==="security"?/security$/:/limits$/);
+ }
+});
+
+test("branded role query expansion keeps exact entities and distinct evidence intent",async()=>{
+ const {adaptSearchQuery}=await import("../src/rank.js");
+ const q="Azure Functions 2025 launch review";
+ const finance=adaptSearchQuery(q,"finance"),eng=adaptSearchQuery(q,"engineering"),sec=adaptSearchQuery(q,"security");
+ for(const query of [finance,eng,sec]){
+  assert.match(query,/Azure Functions 2025/);
+  assert.match(query,/official documentation/);
+ }
+ assert.match(finance,/pricing billing/);assert.match(eng,/limits quotas/);assert.match(sec,/security isolation/);
+});

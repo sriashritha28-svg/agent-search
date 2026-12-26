@@ -28,10 +28,14 @@ const ROLE_HINTS = {
     "authentication",
     "encryption",
     "threat",
+    "isolation",
+    "sandbox",
+    "patches",
+    "keys",
     "audit",
     "cve",
   ],
-  backend: ["backend", "api", "server", "database", "service", "endpoint", "architecture", "scalability"],
+  backend: ["backend", "api", "server", "database", "service", "endpoint", "architecture", "scalability", "limits", "quotas", "memory", "cpu", "runtime", "configuration"],
   frontend: ["frontend", "ui", "browser", "css", "html", "component", "accessibility", "dom", "rendering"],
   devops: ["devops", "deployment", "ci", "cd", "infrastructure", "container", "kubernetes", "monitoring", "pipeline"],
   sre: ["sre", "reliability", "incident", "latency", "slo", "sla", "monitoring", "outage", "availability"],
@@ -44,7 +48,7 @@ const ROLE_HINTS = {
   testing: ["testing", "test", "qa", "assertion", "coverage", "verification"],
   legal: ["legal", "policy", "compliance", "regulation", "terms", "license", "privacy"],
   compliance: ["compliance", "audit", "policy", "regulation", "standard", "privacy"],
-  finance: ["finance", "pricing", "cost", "billing", "budget", "invoice", "revenue"],
+  finance: ["finance", "pricing", "cost", "billing", "budget", "invoice", "revenue", "free", "charge", "charges", "allowance", "requests"],
   billing: ["billing", "pricing", "invoice", "cost", "subscription", "payment"],
   product: ["product", "roadmap", "feature", "requirements", "customer", "metrics"],
   research: ["research", "paper", "benchmark", "methodology", "study", "findings"],
@@ -52,13 +56,19 @@ const ROLE_HINTS = {
   operations: ["operations", "implementation", "workflow", "maintenance", "requirements"],
   business: ["business", "pricing", "cost", "customer", "management", "strategy"],
   healthcare: ["healthcare", "clinical", "patient", "guideline", "safety"],
-  education: ["education", "curriculum", "teaching", "learning", "students"],
+  education: ["education", "curriculum", "teaching", "learning", "students", "class", "course", "workshop"],
+  disaster: ["disaster", "emergency", "humanitarian", "relief", "response", "shelter", "field"],
+  relief: ["relief", "emergency", "humanitarian", "shelter", "aid", "response"],
+  festival: ["festival", "event", "outdoor", "catering", "vendors", "crowd", "permit"],
+  community: ["community", "class", "course", "workshop", "training", "education", "local"],
+  municipal: ["municipal", "local", "public", "community", "health", "regulation", "permit"],
 };
 const ROLE_ALIASES = {
   engineer: "backend", engineering: "backend", developer: "backend",
   designer: "frontend", financial: "finance", accountant: "finance", auditor: "compliance",
   inspector: "safety", risk: "security", privacy: "compliance", buyer: "business",
   physician: "healthcare", teacher: "education", scientist: "research", researcher: "research",
+  official:"municipal", humanitarian:"relief", event:"festival", planner:"operations",
 };
 const ROLE_STOP = new Set(["a","an","the","i","am","my","of","for","and","with","in","as","at","who","is","looking","for","role","team"]);
 const HIGH_TRUST_SUFFIXES = [".gov", ".edu", ".mil", ".gov.in", ".ac.in", ".gov.uk", ".gov.au", ".edu.au", ".gc.ca"];
@@ -81,6 +91,32 @@ const AUTHORITATIVE_DOC_HOSTS = [
 const AUTHORITATIVE_SUBDOMAINS = ["docs.", "developer.", "spec.", "reference."];
 const KNOWN_REFERENCE_HOSTS = ["wikipedia.org", "github.com"];
 
+// Vendor identity metadata, not answer data. Prefer canonical vendor docs.
+const VENDORS=[
+  {match:/\b(?:azure|microsoft cloud)\b/i,roots:["microsoft.com","azure.com"],regional:["azure.cn"],hint:"Microsoft Azure official documentation"},
+  {match:/\b(?:aws|amazon web services)\b/i,roots:["aws.amazon.com"],hint:"AWS official documentation"},
+  {match:/\b(?:google cloud|gcp)\b/i,roots:["cloud.google.com","developers.google.com","support.google.com"],hint:"Google Cloud official documentation"},
+  {match:/\bcloudflare\b/i,roots:["cloudflare.com"],hint:"Cloudflare official documentation"},
+  {match:/\bdigitalocean\b/i,roots:["digitalocean.com"],hint:"DigitalOcean official documentation"},
+  {match:/\boracle cloud\b/i,roots:["oracle.com"],hint:"Oracle Cloud official documentation"},
+  {match:/\bibm cloud\b/i,roots:["ibm.com"],hint:"IBM Cloud official documentation"},
+  {match:/\b(?:vercel|netlify|heroku|github|docker|kubernetes|stripe|twilio|datadog|snowflake|salesforce)\b/i,dynamic:true}
+];
+function vendorFor(query){
+  const found=VENDORS.filter(v=>v.match.test(query));
+  if(found.length!==1)return null;
+  const vendor=found[0];
+  if(!vendor.dynamic)return vendor;
+  const matches=[...new Set(String(query).toLowerCase().match(new RegExp(vendor.match.source,"gi"))||[])];
+  if(matches.length!==1)return null;
+  const name=matches[0],root=name==="kubernetes"?"kubernetes.io":name+".com";
+  return {roots:[root],hint:name+" official documentation"};
+}
+function vendorHost(vendor,host){
+  if(!vendor)return "unknown";
+  function matches(roots=[]){return roots.some(root=>host===root||host.endsWith("."+root))}
+  return matches(vendor.roots)?"official":matches(vendor.regional)?"regional":"third-party";
+}
 export function tokenize(value) {
   return String(value ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
@@ -92,10 +128,30 @@ export function adaptSearchQuery(query, role) {
 
   const roleTokens = tokenize(role);
   if (roleTokens.length === 0) return base;
+  const vendor=vendorFor(base);
+  const specialist=role.trim().toLowerCase();
+  const roleFocus={
+    finance:"pricing billing requests free allowance cost",
+    engineering:"service limits quotas memory cpu configuration",
+    security:"security isolation sandbox encryption access controls"
+  }[specialist];
+  if(vendor&&roleFocus){
+    const cleaned=base.replace(/\b(?:production|launch) review\b/gi,"").trim();
+    return (cleaned+" "+roleFocus+" "+vendor.hint).replace(/\s+/g," ").slice(0,MAX_ADAPT_QUERY_CHARS);
+  }
   const queryTokens = new Set(tokenize(base));
   const hints = collectRoleTerms(role);
   const additions = [];
-  for (const term of hints) {
+  // For cross-functional product research, the specialist's actual
+  // evidence vocabulary is more useful to retrieval than their job label.
+  const exactRole=role.trim().toLowerCase();
+  const targeted={
+    finance:["pricing","billing","cost"],
+    engineering:["limits","quotas","memory"],
+    security:["security","isolation","encryption"]
+  }[exactRole];
+  const candidates=targeted && /\b(?:cloud|service|serverless|platform|plan|production|launch|worker[s]?|function[s]?|review|pricing|api)\b/i.test(base) ? [...targeted,...hints] : hints;
+  for (const term of candidates) {
     if (queryTokens.has(term)) continue;
     additions.push(term);
     if (additions.length >= 2) break;
@@ -185,10 +241,35 @@ export function rankPages(pages, { query, role = null, freshness = null }, now =
   return ranked.slice(0, MAX_RESULTS);
 }
 
+function queryFreshness(query, explicit, now){
+  const text=String(query||"");
+  const recency=/\b(?:latest|newest|most recent|current(?:ly)?|up.to.date|recent edition)\b/i.test(text);
+  if(!recency)return {freshness:explicit,reference:now,inferred:false,cutoff:null};
+  const dated=text.match(/\bas of\s+(\d{4}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4})\b/i);
+  const parsed=dated?Date.parse(dated[1]+" UTC"):NaN;
+  const cutoff=Number.isFinite(parsed)?new Date(parsed):null;
+  const age=/\b(?:two|previous|prior|before|edition|series)\b/i.test(text)?1460:730;
+  return {freshness:explicit||{max_age_days:age},reference:cutoff||now,inferred:!explicit,cutoff};
+}
+
+function releaseFit(query,item,parsed){
+  if(!/\b(?:initial|first|original|stable)\b/i.test(query)||!/\b(?:release|released|release notes|ship|shipped|series)\b/i.test(query))return {adjust:0,reason:null};
+  const evidence=[item.title,parsed.pathname].filter(Boolean).join(" ");
+  if(/\b(?:alpha|beta|preview|release candidate|pre.release|rc\d+)\b/i.test(evidence))return {adjust:-.16,reason:"preview or prerelease rather than stable release"};
+  const version=evidence.match(/(?:^|[^0-9])v?(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![0-9])/i);
+  if(version&&Number(version[3])>0)return {adjust:-.12,reason:"patch release rather than initial feature release"};
+  if((version&&Number(version[3])===0)||/\b(?:initial|stable|first) (?:release|version)\b/i.test(evidence))return {adjust:.08,reason:"initial or stable release"};
+  return {adjust:0,reason:null};
+}
+
 export function rankWebResults(items, { query, role = null, freshness = null }, now = new Date()) {
+  const temporal=queryFreshness(query,freshness,now);
+  freshness=temporal.freshness;
+  now=temporal.reference;
   const terms = [...new Set(tokenize(query))];
   const officialDoc = terms.some((term) => OFFICIAL_QUERY_TERMS.has(term));
   const roleTerms = role ? collectRoleTerms(role) : [];
+  const vendor=(role||officialDoc)?vendorFor(query):null;
   const usable = items.filter((item) => httpUrl(item?.url));
   const total = Math.min(usable.length, MAX_RANKED_WEB_ITEMS);
   const ranked = [];
@@ -205,20 +286,36 @@ export function rankWebResults(items, { query, role = null, freshness = null }, 
       authoritative: credibility.authoritative,
     });
     const roleFit = roleScore(item, parsed, role, roleTerms);
-    const trust = role
+    const vendorStatus=vendorHost(vendor,parsed.hostname.toLowerCase());
+    const firstParty = role && !vendor && firstPartyMatch(parsed, terms);
+    const baseTrust = role
       ? officialDoc
         ? round(relevance.score * 0.38 + credibility.score * 0.36 + fresh.score * 0.08 + roleFit.score * 0.18)
         : freshness
-          ? round(relevance.score * 0.32 + credibility.score * 0.17 + fresh.score * 0.33 + roleFit.score * 0.18)
+          ? temporal.inferred
+            ? round(relevance.score * 0.40 + credibility.score * 0.18 + fresh.score * 0.24 + roleFit.score * 0.18)
+            : round(relevance.score * 0.32 + credibility.score * 0.17 + fresh.score * 0.33 + roleFit.score * 0.18)
           : round(relevance.score * 0.46 + credibility.score * 0.19 + fresh.score * 0.10 + roleFit.score * 0.25)
       : officialDoc
         ? round(relevance.score * 0.45 + credibility.score * 0.45 + fresh.score * 0.1)
         : freshness
-          ? round(relevance.score * 0.38 + credibility.score * 0.19 + fresh.score * 0.43)
+          ? temporal.inferred
+            ? round(relevance.score * 0.48 + credibility.score * 0.22 + fresh.score * 0.30)
+            : round(relevance.score * 0.38 + credibility.score * 0.19 + fresh.score * 0.43)
           : round(relevance.score * 0.62 + credibility.score * 0.23 + fresh.score * 0.15);
 
+    const release=releaseFit(query,item,parsed);
+    const afterCutoff=temporal.cutoff&&date&&Date.parse(date)>temporal.cutoff.getTime()+DAY_MS;
+    const vendorBonus=vendorStatus==="official"?.25:vendorStatus==="regional"?.05:vendorStatus==="third-party"?-.09:0;
+    const trust=round(baseTrust+(firstParty?.10:0)+vendorBonus+release.adjust-(afterCutoff?.10:0));
     const reasons = [relevance.reason, fresh.reason, credibility.reason];
     if (roleFit.reason) reasons.push(roleFit.reason);
+    if(firstParty)reasons.push("host matches a named product or organization");
+    if(vendorStatus==="official")reasons.push("canonical vendor documentation");
+    if(vendorStatus==="regional")reasons.push("regional vendor documentation");
+    if(vendorStatus==="third-party")reasons.push("third-party source");
+    if(release.reason)reasons.push(release.reason);
+    if(afterCutoff)reasons.push("source metadata date is after requested cutoff");
 
     ranked.push({
       url: parsed.href,
@@ -255,8 +352,16 @@ function roleScore(item, parsed, role, roleTerms) {
   const tokens = new Set(tokenize(text));
   const hits = roleTerms.filter((term) => tokens.has(term));
   if (hits.length === 0) return { score: 0.2, reason: `no direct ${role} terms` };
-  const score = Math.min(1, 0.5 + hits.length * 0.2);
-  return { score, reason: `role ${role} matched ${hits.length} terms` };
+  const titleTokens=new Set(tokenize([item.title,parsed.pathname].join(" ")));
+  const titleHits=hits.filter(term=>titleTokens.has(term)).length;
+  const score = Math.min(1, 0.25 + hits.length * 0.12 + titleHits * .12);
+  return { score, reason: `role ${role} matched ${hits.length} terms (${titleHits} in title or URL)` };
+}
+
+function firstPartyMatch(parsed,terms){
+  const generic=new Set("www docs documentation reference api cloud server service services platform web search official review launch production plan pricing product company system online help support security finance engineering developer developers guide".split(" "));
+  const labels=parsed.hostname.toLowerCase().split(".");
+  return terms.some(term=>term.length>=3&&!generic.has(term)&&labels.includes(term));
 }
 
 export function mergeResults(local, web) {
@@ -280,10 +385,11 @@ function freshnessScore(freshness, date, now, { officialDoc, authoritative }) {
     return { score: 0.1, reason: `date unknown for max_age_days=${maxAgeDays}` };
   }
 
-  const ageDays = Math.max(0, (now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY_MS);
+  const ageDays = (now.getTime() - Date.parse(`${date}T00:00:00Z`)) / DAY_MS;
+  if(ageDays < -1)return {score:0.15,reason:`date ${date} is after the reference date`};
   if (ageDays <= maxAgeDays) {
     return {
-      score: 1 - 0.3 * (ageDays / maxAgeDays),
+      score: 1 - 0.3 * (Math.max(0,ageDays) / maxAgeDays),
       reason: `date ${date} within max_age_days=${maxAgeDays}`,
     };
   }
@@ -304,7 +410,7 @@ function compareRanked(a, b) {
 function relevanceScore(item, index, total, terms) {
   // Use the provider position as a small prior, not as the primary evidence.
   const positionScore = 1 - index / Math.max(total, 1);
-  const stop = new Set(["a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "is", "are", "what", "which", "how", "does", "with", "from", "by", "at", "find", "show", "me"]);
+  const stop = new Set(["a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "is", "are", "what", "which", "how", "does", "did", "when", "was", "were", "who", "where", "will", "can", "could", "would", "should", "with", "from", "by", "at", "find", "show", "me", "give", "answer", "according", "rather", "than", "please"]);
   const significant = terms.filter((term) => !stop.has(term));
   const keyTerms = significant.length ? significant : terms;
   if (!keyTerms.length) return { score: positionScore, reason: `position ${index + 1} of ${total}` };
