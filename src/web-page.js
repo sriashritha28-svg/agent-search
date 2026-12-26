@@ -92,6 +92,15 @@ export function parseWebPage(url, html) {
       }
       if (context.length) for (let i = startIndex; i < sections.length; i++) sections[i].context = context;
     }
+    // Some encyclopedias and documentation put their introductory evidence
+    // before the first heading inside main. Preserve it without renaming
+    // existing slices or duplicating the later sections.
+    const introBlocks=blocks.filter(element=>element._order<headings[0]._order);
+    if(introBlocks.length){
+      const intro=[];
+      pushLooseBlocks(intro,used,introBlocks,$,"page-lead",title);
+      sections.unshift(...intro);
+    }
   }
 
   if (sections.length === 0) warnings.push({ code: "partial", detail: "Page has no extractable sections." });
@@ -106,7 +115,7 @@ export function parseWebPage(url, html) {
   };
 }
 
-function pushLooseBlocks(sections, used, blocks, $, label) {
+function pushLooseBlocks(sections, used, blocks, $, label, heading = "Page") {
   const blockSet = new Set(blocks);
   const prose = [];
   for (const element of blocks) {
@@ -124,7 +133,7 @@ function pushLooseBlocks(sections, used, blocks, $, label) {
       if (text) prose.push(text);
     }
   }
-  if (prose.length) pushChunks(sections, used, uniqueId(label, used), "Page", "section", chunkParts(prose));
+  if (prose.length) pushChunks(sections, used, uniqueId(label, used), heading, "section", chunkParts(prose));
 }
 
 function pushChunks(sections, used, base, heading, kind, chunks) {

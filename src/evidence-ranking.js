@@ -3,6 +3,8 @@ import { tokenize } from "./rank.js";
 const STOP = new Set("a an and are as at be been being by can could did do does for from had has have how i if in into is it its may me of on or our per said say says saying should such than that the their them then there these they this those to under up use used was we were what when where which who why will with would you your about according claim claims whether please explain answer question document report source case versus v vs".split(" "));
 const segmenter = new Intl.Segmenter("en", {granularity:"sentence"});
 function stem(word) {
+  if (/^(die|dies|died|death|deaths|deceased)$/.test(word)) return "die";
+  if (/^(open|opens|opened|opening|inaugurate|inaugurated|inauguration|inaugurates)$/.test(word)) return "open";
   if (word.length > 5 && word.endsWith("ies")) return word.slice(0,-3)+"y";
   if (word.length > 6 && word.endsWith("ing")) return word.slice(0,-3);
   if (word.length > 5 && word.endsWith("ed")) return word.slice(0,-2);
@@ -28,7 +30,8 @@ export function evidenceContext(page, query) {
   }));
   const total=[...weights.values()].reduce((a,b)=>a+b,0)||1;
   const quoted=[...String(query).matchAll(/["“]([^"”]{4,180})["”]/g)].map(m=>words(m[1]).join(" "));
-  return {terms,weights,total,quoted,raw:String(query)};
+  const temporal=/\b(?:when|what (?:date|year)|which (?:date|year)|on what date)\b/i.test(query);
+  return {terms,weights,total,quoted,raw:String(query),temporal,dated:!!page.date};
 }
 export function termSet(value){ return new Set(words(value)); }
 export function coverage(set,context){
@@ -55,15 +58,46 @@ function passageScore(text,context){
   const proximity=pairs/Math.max(1,context.terms.length-1);
   const normalized=" "+tokens.join(" ")+" ";
   const quote=context.quoted.some(s=>normalized.includes(" "+s+" "))?1:0;
-  const score=3.0*cov+1.15*proximity+1.15*quote+0.18/(1+text.length/400);
+  // Date questions prefer a dated statement near the requested action, not
+  // an unrelated year found elsewhere in a long article.
+  const dateSignal=context.temporal&&match.length>=2?temporalSignal(text,context):0;
+  const score=3.0*cov+1.15*proximity+1.15*quote+dateSignal+0.18/(1+text.length/400);
   return {score,coverage:cov,matched:match};
 }
+function temporalSignal(text,context){
+  const event=context.terms.filter(term=>/^(die|open|born|found|launch|releas|start|end|publish|establish|sign|announc|begin|began|complet|creat)$/.test(term));
+  const date=/\b(?:[12]\d{3}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b/i;
+  let best=0;
+  for(const {segment} of segmenter.segment(text)){
+    const tokens=new Set(words(segment));
+    if(event.length&&!event.some(term=>tokens.has(term)))continue;
+    if(!context.terms.some(term=>!event.includes(term)&&tokens.has(term)))continue;
+    if(date.test(segment))best=Math.max(best,1.5);
+    if(context.dated&&/\b(?:today|yesterday|this morning|last night)\b/i.test(segment))best=Math.max(best,1.8);
+  }
+  return best;
+}
 export function bestPassage(text,context){
-  if(typeof text!=="string" || !text.trim() || context.terms.length<3)return null;
+  if(typeof text!=="string" || !text.trim() || context.terms.length<(context.temporal?2:3))return null;
   // PDF text extraction wraps paragraphs mid-sentence. Replace line breaks
   // only for segmentation, preserving exactly the original character offsets.
   const segmentationText=text.replace(/\r?\n/g, match=>" ".repeat(match.length));
-  const units=Array.from(segmenter.segment(segmentationText)).slice(0,180);
+  let units;
+  if(context.temporal){
+    // Blank lines delimit paragraphs/tables; ordinary PDF line wraps do not.
+    // Treat a following paragraph as independently addressable rather than
+    // dragging an entire infobox into the evidence window.
+    units=[];
+    let offset=0;
+    for(const part of text.split(/(\r?\n[ \t]*\r?\n+)/)){
+      if(part.trim())for(const item of segmenter.segment(part.replace(/\r?\n/g,m=>" ".repeat(m.length)))){
+        units.push({segment:item.segment,index:offset+item.index});
+      }
+      offset+=part.length;
+      if(units.length>=180)break;
+    }
+    units=units.slice(0,180);
+  }else units=Array.from(segmenter.segment(segmentationText)).slice(0,180);
   if(!units.length)return null;
   let best=null;
   for(let i=0;i<units.length;i++){
@@ -73,8 +107,11 @@ export function bestPassage(text,context){
       const next=units[j].index+units[j].segment.length;
       if(next-start>1050)break;
       end=next;
+      if(context.temporal)consider(start,end);
     }
-    if(end<=start)continue;
+    if(end>start&&!context.temporal)consider(start,end);
+  }
+  function consider(start,end){
     const content=text.slice(start,end);
     const candidate=passageScore(content,context);
     if(!best||candidate.score>best.score||(candidate.score===best.score&&content.length<best.end-best.start)){

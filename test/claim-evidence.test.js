@@ -23,3 +23,25 @@ test("focused claim passage preserves a complete negated statement across PDF li
  assert.ok(content.length<page.sections[0].text.length/2);
  assert.equal(openSlice(page,"policy~text~999999-1000000"),null);
 });
+
+test("a temporal question gets concise obituary evidence with its publication date",()=>{
+ const filler=Array.from({length:28},(_,i)=>`Architect Alex Vela designed another project in ${1960+i}. The project involved architectural design and a competition.`).join(" ");
+ const html=`<title>Alex Vela dies</title><meta property="article:published_time" content="2020-05-12T12:00:00Z"><main><h1>Architect Alex Vela dies</h1><p>Alex Vela died early today after a brief illness.</p><p>${filler}</p></main>`;
+ const page=parseWebPage("https://example.test/obituary",html);
+ const top=inspectPage(page,"When did Alex Vela die?").outline[0];
+ const opened=openSlice(page,top.slice_id);
+ assert.match(top.slice_id,/~text~/);
+ assert.match(opened.content,/Alex Vela died early today/);
+ assert.equal(opened.date,"2020-05-12");
+ assert.ok(top.tokens<100);
+});
+
+test("an introductory opening date beats a references section with misleading dates",()=>{
+ const html=`<title>Harbor Museum</title><main><p>The Harbor Museum was inaugurated on 21 October 1997. Its architecture features a striking curved roof.</p><h2>Architecture</h2><p>The building was designed by an architect.</p><h2>References</h2><ol><li>Harbor Museum opened in October 1997: a preview retrieved in 2015.</li><li>Harbor Museum opened: review of new exhibits published 2020.</li></ol></main>`;
+ const page=parseWebPage("https://example.test/museum",html);
+ const top=inspectPage(page,"When was the Harbor Museum opened?").outline[0];
+ assert.match(top.slice_id,/^page-lead/);
+ assert.match(openSlice(page,top.slice_id).content,/inaugurated on 21 October 1997/);
+ assert.ok(page.sections.some(s=>s.heading==="References"));
+ assert.equal(openSlice(page,inspectPage(page,"Harbor Museum references").outline[0].slice_id).content.includes("preview"),true);
+});

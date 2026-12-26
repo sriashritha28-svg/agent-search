@@ -85,7 +85,7 @@ function scoreSection(section, terms, phrase, context) {
   const phraseIn = (value) => phrase && (" " + value + " ").includes(" " + phrase + " ");
   const size = estimateTokens(section.text);
   let relevance = 4 * combinedCoverage + 2.5 * headingCoverage + 2.5 * bodyCoverage;
-  const passage = context.terms.length >= 4 && bodyCoverage >= .25 && size > 45 && section.kind !== "table" && section.kind !== "code"
+  const passage = context.terms.length >= (context.temporal ? 2 : 4) && bodyCoverage >= .25 && size > 45 && section.kind !== "table" && section.kind !== "code"
     ? bestPassage(section.text, context) : null;
   if (passage) relevance += Math.min(2.2, passage.score * .55);
   if (phraseIn(heading)) relevance += 2;
@@ -94,6 +94,9 @@ function scoreSection(section, terms, phrase, context) {
   if (size) relevance += 0.5 / (1 + size / 150);
   else relevance -= 4;
   if (/^(table of contents|contents|navigation|index|menu)( |$)/i.test(heading)) relevance -= 5;
+  const bibliography = /^(references|bibliography|citations|footnotes|endnotes|external links|further reading|sources|see also)( |$)/i;
+  if ((bibliography.test(heading) || section.context?.some(label=>bibliography.test(searchable(label)))) &&
+      !/\b(references|bibliography|citations|footnotes|endnotes|external links|further reading|sources|see also)\b/i.test(phrase)) relevance -= 8;
   if (Array.isArray(section.context) && section.context.some(label=>/rejected alternatives|discarded proposals/i.test(label)) && !/\b(reject|rejected|alternative|alternatives|discarded)\b/i.test(phrase)) relevance -= 1.1;
   if (section.kind === "table" && bodyHits > 0 && /\b(table|rate|rates|price|prices|percent|percentage|data|statistics|comparison|amount|cost|fee|fees|year)\b/i.test(phrase)) {
     relevance += 0.65;
@@ -108,8 +111,8 @@ function scoreSection(section, terms, phrase, context) {
 }
 
 function focusedPassage(section, id, passage, context) {
-  if (!passage || context.terms.length < 4 || passage.matched.length < 2 || passage.coverage < .32) return null;
-  if (section.kind === "table" || section.kind === "code" || String(section.text).length < 900) return null;
+  if (!passage || context.terms.length < (context.temporal ? 2 : 4) || passage.matched.length < 2 || passage.coverage < .32) return null;
+  if (section.kind === "table" || section.kind === "code" || String(section.text).length < (context.temporal ? 400 : 900)) return null;
   const focusId = `${id}~text~${passage.start}-${passage.end}`;
   if (focusId.length > MAX_SLICE_ID_LENGTH) return null;
   const content = renderPassage(section, passage.start, passage.end);
