@@ -1,10 +1,29 @@
 import express from "express";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createApp } from "./app.js";
 import { loadCorpus } from "./corpus.js";
+import { parsePdfPage } from "./pdf-page.js";
 
-export function createPublicDemoApp() {
+export async function createPublicDemoApp() {
   const pages = loadCorpus();
+  const metadata = Object.create(null);
+  try {
+    const bytes = await readFile(new URL("../public/sample-financial-report.pdf", import.meta.url));
+    const page = await parsePdfPage("https://example.test/sample-financial-report.pdf", bytes);
+    if (page.sections.length) pages.push({ ...page, url: "doc://sample-financial-report", title: "Northstar Supply 2026 | Sample financial PDF", date: "2026-11-01", roles: ["finance","research","analyst"], demoKind: "PDF" });
+  } catch {
+    console.warn("Sample PDF unavailable; the original demo documents are still available.");
+  }
+  for (const page of pages) {
+    metadata[page.url] = {
+      title: page.title,
+      type: page.demoKind || "HTML",
+      sections: page.sections.length,
+      indexedTokens: Math.ceil(page.sections.map((section) => section.text || "").join("\n").length / 4),
+      original: page.demoKind === "PDF" ? "/sample-financial-report.pdf" : null,
+    };
+  }
   const permitted = new Set(pages.map((page) => page.url));
   const app = express();
   app.disable("x-powered-by");
@@ -14,6 +33,7 @@ export function createPublicDemoApp() {
     next();
   });
   app.get("/health", (_req, res) => res.json({ ok: true, mode: "sample" }));
+  app.get("/demo/meta", (_req,res)=>res.json({ documents: metadata }));
   app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url)), { index: "index.html" }));
   // Public portfolio demos deliberately never use a paid API key, accept
   // credentials, or fetch arbitrary remote URLs. The full engine remains local.
@@ -42,5 +62,5 @@ export function createPublicDemoApp() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 3000);
-  createPublicDemoApp().listen(port, "0.0.0.0", () => console.log(`Agent Search demo listening on ${port}`));
+  (await createPublicDemoApp()).listen(port, "0.0.0.0", () => console.log(`Agent Search demo listening on ${port}`));
 }
