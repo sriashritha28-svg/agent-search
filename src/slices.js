@@ -1,3 +1,4 @@
+import { formatOpenTable, formatMixedOpenText } from "./open-format.js";
 import { calendarDate, tokenize } from "./rank.js";
 import {containsInjection,isInjectionResearch} from "./page-injection.js";
 import { evidenceContext, coverage, termSet, bestPassage } from "./evidence-ranking.js";
@@ -156,7 +157,7 @@ function numericRowEvidence(section, terms, phrase) {
     if (!values.length) continue;
     // A table of contents is navigation, not evidence for a value.
     if (values.length === 1 && (/^note\s+\d+\b/i.test(cells[0]) || /table of contents|contents|index/i.test(section.heading))) continue;
-    const labelTerms = [...new Set(tokenize(cells[0]))].filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d+$/.test(term));
+    const labelTerms = [...new Set(tokenize(/^\d{1,3}$/.test(cells[0]) && cells.length > 2 ? cells[1] : cells[0]))].filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d+$/.test(term));
     if (!labelTerms.length) continue;
     const labelHits = labelTerms.filter((term) => querySet.has(term)).length;
     if (!labelHits) continue;
@@ -186,15 +187,15 @@ function focusedRows(section, id, terms, phrase) {
   if (/table of contents|^contents$|^index$/i.test(section.heading)) return null;
   const queryTerms = terms.filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d{4}$/.test(term));
   const candidates = [];
-  for (const [index, line] of String(section.text).split("\n").entries()) {
+  const rows = String(section.text || "").split("\n"); for (const [index, line] of rows.entries()) {
     if (!isValueRow(line)) continue;
-    const label = line.split("|")[0].trim();
+    const cells = line.split("|").map((cell) => cell.trim()); const label = /^\d{1,3}$/.test(cells[0]) && cells.length > 2 ? cells[1] : cells[0];
     if (/^note\s+\d+\b|^year(?:s)? ended|^as of|^january\s+\d|^december\s+\d/i.test(label) || label.length > 120) continue;
     const labelTerms = [...new Set(tokenize(label))].filter((term) => term.length > 1 && !ROW_STOP.has(term) && !/^\d+$/.test(term));
     const hits = queryTerms.filter((term) => labelTerms.includes(term));
     if (!hits.length) continue;
     if (hits.length < 2 && !(labelTerms.length === 1 && !/^(total|net|amount|value|year)$/.test(labelTerms[0]))) continue;
-    candidates.push({index, label, hits, score: 3 * hits.length + hits.length / Math.max(1,labelTerms.length)});
+    const group = rows.slice(Math.max(0,index-20),index).reverse().find((entry) => { const parts = entry.split("|").map((cell) => cell.trim()).filter(Boolean); return entry.includes("|") && parts.length === 1 && /^[A-Za-z][A-Za-z &-]{0,80}:?$/.test(parts[0]); }) || ""; const groupTerms = new Set(tokenize(group)); const groupHits = queryTerms.filter((term) => !hits.includes(term) && groupTerms.has(term)).length; candidates.push({index, label, hits, score: 3 * hits.length + hits.length / Math.max(1,labelTerms.length) + groupHits});
   }
   candidates.sort((a,b) => b.score-a.score || a.index-b.index);
   if (!candidates.length) return null;
@@ -237,6 +238,7 @@ function renderFocusedRows(section, indices) {
     const yearHeader = /\b(?:19|20)\d{2}\b/.test(line) && (!isValueRow(line) || /^\s*(?:19|20)\d{2}(?:\s*\||\s|$)/.test(line) || /(?:december|year|as of)/i.test(line));
     if ((i < 5 && !isValueRow(line)) || ((header || yearHeader) && !isValueRow(line)) || yearHeader) context.push(line);
   }
+  for (let i = first - 1; i >= Math.max(0, first - 20); i--) { const cells = lines[i].split("|").map((cell) => cell.trim()).filter(Boolean); if (lines[i].includes("|") && cells.length === 1 && cells[0].length <= 120 && /^[A-Za-z]/.test(cells[0]) && !/\d/.test(cells[0])) { context.push(lines[i].trim()); break; } }
   const unique = [...new Set([String(section.heading || "").slice(0,200), ...context.slice(0,3), ...context.slice(-3)])].filter(Boolean);
   return [...unique, ...indices.map((i) => lines[i])].join("\n");
 }
@@ -279,7 +281,7 @@ export function openSlice(page, sliceId, now = new Date()) {
     return {
       slice_id: normalizeSliceId(section.slice_id, index),
       kind: normalizeKind(section.kind),
-      content: typeof section.text === "string" ? section.text : "",
+      content: section.kind === "table" ? formatOpenTable(section.text) : section.kind === "code" ? String(section.text ?? "") : formatMixedOpenText(section.text,{pdf:/^pdf-page-/.test(sliceId)}),
       date: calendarDate(page.date),
       warnings: collectPageWarnings(page, now),
     };
@@ -290,7 +292,7 @@ export function openSlice(page, sliceId, now = new Date()) {
     if (!section || section.kind === "table" || section.kind === "code") return null;
     const content = renderPassage(section, Number(passage[2]), Number(passage[3]));
     if (!content) return null;
-    return {slice_id:sliceId,kind:"section",content,date:calendarDate(page.date),warnings:collectPageWarnings(page,now)};
+    return {slice_id:sliceId,kind:"section",content:formatMixedOpenText(content,{pdf:/^pdf-page-/.test(sliceId)}),date:calendarDate(page.date),warnings:collectPageWarnings(page,now)};
   }
   const match = String(sliceId).match(/^(.*)~rows~(\d+(?:-\d+){0,3})$/);
   if (!match) return null;
@@ -298,7 +300,7 @@ export function openSlice(page, sliceId, now = new Date()) {
   if (!section || section.kind !== "table") return null;
   const content = renderFocusedRows(section, match[2].split("-").map(Number));
   if (content === null) return null;
-  return { slice_id: sliceId, kind: "table", content, date: calendarDate(page.date), warnings: collectPageWarnings(page, now) };
+  return { slice_id: sliceId, kind: "table", content: formatOpenTable(content), date: calendarDate(page.date), warnings: collectPageWarnings(page, now) };
 }
 
 export function makeWarning(code, detail) {

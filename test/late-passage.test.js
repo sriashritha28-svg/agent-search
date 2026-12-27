@@ -1,0 +1,6 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { bestPassage, evidenceContext } from "../src/evidence-ranking.js";
+test("finds late claim evidence", () => { const fact = "The warning of the right to remain silent must be accompanied by the explanation that anything said can and will be used against the individual in court."; const body = "The record recites background facts. ".repeat(210) + fact; const page = {title: "Opinion", sections: [{heading: "Opinion", text: body}]}; const query = 'claim: "To explain the right to remain silent, police need not tell a suspect their statements can be used against them in court."'; const p = bestPassage(body, evidenceContext(page, query)); assert.ok(p); assert.match(body.slice(p.start, p.end), /anything said can and will be used/); });
+test("normalizes -ied verbs", async () => { const { keyTerms } = await import("../src/evidence-ranking.js"); assert.deepEqual(keyTerms("accompanied"), keyTerms("accompany")); });
+test("keeps evidence request terms", () => { const page={title:"Opinion",sections:[{heading:"Warning",text:"The warning is accompanied by an explanation."}]}; const c=evidenceContext(page, 'Claim: "Police need not tell a suspect anything." What must accompany the warning?'); assert.ok(c.terms.includes("accompany")); });

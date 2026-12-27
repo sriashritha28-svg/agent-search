@@ -7,6 +7,7 @@ function stem(word) {
   if (/^(open|opens|opened|opening|inaugurate|inaugurated|inauguration|inaugurates)$/.test(word)) return "open";
   if (word.length > 5 && word.endsWith("ies")) return word.slice(0,-3)+"y";
   if (word.length > 6 && word.endsWith("ing")) return word.slice(0,-3);
+  if(word.length>4 && word.endsWith("ied"))return word.slice(0,-3)+"y";
   if (word.length > 5 && word.endsWith("ed")) return word.slice(0,-2);
   if (word.length > 4 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0,-1);
   return word;
@@ -18,7 +19,7 @@ function words(value) { return tokenize(value).map(stem); }
 export function evidenceContext(page, query) {
   const claimMatch=String(query).match(/\b(?:claim|assertion|statement)\s*[:–—]?\s*["“]([^"”]{12,500})["”]/i);
   const claim=claimMatch?.[1]||(/\b(?:majority opinion|exact sentence|court.s holding|claim verification|supported or contradicted)\b/i.test(query)?String(query):null);
-  const all=keyTerms(claim||query);
+  const all=keyTerms(query);
   const polarity=new Set(["not","no","never","cannot","must","allow","requir","without","majority","opinion","exact","sentence","filing","brief","cite","support","contradict","court","hold"]);
   const canonical=word=>claim?claimTerm(word):word;
   const terms=all.length?[...new Set(all.filter(word=>!claim||!polarity.has(word)).map(canonical))]:[...new Set(words(query).map(canonical))];
@@ -110,13 +111,16 @@ export function bestPassage(text,context){
         units.push({segment:item.segment,index:offset+item.index});
       }
       offset+=part.length;
-      if(units.length>=180)break;
+      if(units.length>=5000)break;
     }
-    units=units.slice(0,180);
-  }else units=Array.from(segmenter.segment(segmentationText)).slice(0,180);
+    units=units.slice(0,5000);
+  }else units=Array.from(segmenter.segment(segmentationText)).slice(0,5000);
   if(!units.length)return null;
   let best=null;
-  for(let i=0;i<units.length;i++){
+  const starts=new Set(Array.from({length:Math.min(180,units.length)},(_,i)=>i));
+  const ranked=units.slice(180).map((unit,n)=>({i:n+180,score:passageScore(unit.segment,context).score})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.i-b.i).slice(0,40);
+  for(const {i} of ranked)for(let j=Math.max(0,i-6);j<=i;j++)starts.add(j);
+  for(const i of [...starts].sort((a,b)=>a-b)){
     const start=units[i].index;
     let end=start;
     for(let j=i;j<Math.min(i+7,units.length);j++){

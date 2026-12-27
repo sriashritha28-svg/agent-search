@@ -28,3 +28,24 @@ test("the outline warns when the best table has other years", () => {
   const content=openSlice(page,result.outline[0].slice_id).content;
   assert.match(content,/December 31, \| 2025 \| 2024/);
 });
+test("focused rows retain the group label",()=>{
+  const lines=["Table","USD in millions","2024 | 2023",...Array(8).fill("Other | 10 | 9"),"Assets | |","Cash | 100 | 90","Deferred taxes | 6978 | 6656",...Array(30).fill("Other | 10 | 9")];
+  const page={sections:[{slice_id:"balance",kind:"table",heading:"Balance Sheet",text:lines.join("\n")}]};
+  const outline=inspectPage(page,"deferred taxes value").outline;
+  assert.match(outline[0].slice_id,/rows~/);
+  const content=openSlice(page,outline[0].slice_id).content;
+  assert.match(content,/Assets/);
+  assert.match(content,/Deferred taxes/);
+  });
+  test("focused rows handle a leading rank column", () => {
+    const lines = ["Rank | Nation | Gold | Silver | Bronze | Total", "5 | France | 8 | 5 | 10 | 23", ...Array(30).fill("6 | Other | 1 | 2 | 3 | 6")];
+    const page = {sections:[{slice_id:"medals", kind:"table", heading:"Medal table", text:lines.join("\n")}]};
+    const outline = inspectPage(page, "In the Summer Games overall medal table, how many bronze medals are listed for France? Use the country row, not France's total medals or a sport-specific table.").outline;
+    assert.match(outline[0].slice_id, /rows/);
+    const content = openSlice(page, outline[0].slice_id).content;
+    assert.match(content, /Rank \| Nation \| Gold \| Silver \| Bronze \| Total/);
+    assert.match(content, /5 \| France \| 8 \| 5 \| 10 \| 23/);
+    });
+  test("ranked rows inform table relevance", () => assert.equal(inspectPage({sections:[{slice_id:"distractor", kind:"table", heading:"Medals", text:"Example Republic\nRank | Nation | Gold | Silver | Bronze | Total\n1 | Other Nation | 1 | 2 | 3 | 6"},{slice_id:"target", kind:"table", heading:"Medals", text:"Rank | Nation | Gold | Silver | Bronze | Total\n1 | Example Republic | 1 | 2 | 3 | 6"}]}, "Example Republic medals").outline[0].slice_id, "target"));
+  test("group context disambiguates identical row labels", () => { const lines = ["Table", "2024 | 2023", ...Array(20).fill("Other | 1 | 2"), "Liabilities | ", "Deferred taxes | 40 | 50", "Assets | ", "Deferred taxes | 90 | 80", ...Array(20).fill("Other | 1 | 2")]; const page = {sections:[{slice_id:"balance",kind:"table",heading:"Balance",text:lines.join("\n")}]}; const outline = inspectPage(page,"deferred taxes assets").outline; assert.match(openSlice(page,outline[0].slice_id).content,/Deferred taxes \| 90 \| 80/); });
+  test("explicit financial statement outranks tax note", () => { const page = {sections:[{slice_id:"note",kind:"table",heading:"Deferred taxes - Income tax note",text:"2023 | 2022\nDeferred taxes | 40 | 50"}, {slice_id:"balance",kind:"table",heading:"Consolidated Balance Sheet",text:"2023 | 2022\nAssets |\nDeferred taxes | 90 | 80"}]}; const result = inspectPage(page,"On the Consolidated Balance Sheet what amount is on the asset side Deferred taxes line? Use the face of the balance sheet, not the income tax note.").outline; assert.match(result[0].slice_id,/^balance/); });
